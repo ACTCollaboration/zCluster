@@ -5,7 +5,7 @@ data from large public surveys. It can also produce photometric redshift estimat
 and galaxy density maps for any point in the sky using the included `zField` tool.
 
 * **Documentation:** https://zcluster.readthedocs.io
-* **License:** `GPL v3 <COPYING>`_
+* **License:** `GPL v3 <https://github.com/ACTCollaboration/zCluster/blob/master/COPYING>`_
 * **Authors:** Matt Hilton, with contributions from Kabelo Kesebonye, Phumlani Phakathi,
   Denisha Pillay, and Damien Ragavan (not all reflected on GitHub).
 * **Installation:** ``pip install zCluster``
