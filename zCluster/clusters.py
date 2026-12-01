@@ -488,7 +488,7 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
                             zMethod, maskMap = None, maskWCS = None, sanityCheckRadiusArcmin = 1.0, 
                             bckCatalog = [], bckAreaDeg2 = None, filterDeltaValues = True,
                             minBackgroundAreaMpc2 = 11.0, catalogArrays = None, bckCatalogArrays = None,
-                            minAltProminence = 0.1, weightsRadiusMpc = 1.0):
+                            minAltProminence = 0.1, weightsRadiusMpc = 1.0, curves = None):
     """This does the actual work of estimating cluster photo-z from catalog.
     
     Assumes each object has keys 'pz' (p(z), probability distribution), 'pz_z' (corresponding redshifts at 
@@ -519,6 +519,24 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
     second best solution has to pass the same checks as z (within the z prior range, valid background,
     and delta > 3 sigma if filterDeltaValues is True). If there isn't one, 'zAlt', 'deltaAlt' and
     'errDeltaAlt' are None.
+
+    If curves is a dictionary, it is filled (in place) with the quantities behind the redshift and delta
+    measurements, as a function of redshift. This happens even if no redshift is returned (e.g., when no
+    redshift has delta > 3 sigma), so it can be used to measure the distribution of delta at random
+    positions. Keys (all arrays are on the redshift grid 'z'; delta-related values are NaN where the
+    background is not valid, i.e. where 'validDelta' is False):
+
+        - 'z': redshift grid
+        - 'pz': radially weighted mean p(z) of galaxies within weightsRadiusMpc (normalised)
+        - 'zOdds': odds curve (from 'pz', used to choose z for zMethod = 'odds')
+        - 'weightedSum', 'weightsSum': radially weighted sum of p(z), and sum of the weights, within
+          weightsRadiusMpc ('pz' is weightedSum/weightsSum, normalised)
+        - 'nc', 'nb': sum of p(z) of galaxies in the cluster region (within maxRMpc) and in the background
+        - 'numGalsCluster', 'numGalsBck': numbers of galaxies in the cluster region and background
+        - 'clusterAreaMpc2', 'bckAreaMpc2': areas of the cluster region and background
+        - 'A': clusterAreaMpc2/bckAreaMpc2 (delta = nc/(A*nb) - 1)
+        - 'delta', 'errDelta': density contrast and its bootstrap error
+        - 'validDelta': True where delta could be measured
             
     """
 
@@ -547,6 +565,10 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
     clusterNzDict=makeWeightedNz(RADeg, decDeg, catalog, zPriorMax, weightsType, maxDistanceMpc = weightsRadiusMpc,
                                  areaMask = areaMask, wcs = wcs, catalogArrays = catalogArrays)
     zArray=clusterNzDict['zArray']
+    if curves is not None:
+        curves['z']=zArray
+        curves['weightedSum']=clusterNzDict['NzWeightedSum']
+        curves['weightsSum']=clusterNzDict['Nz']
     if clusterNzDict['NzWeightedSum'].sum() == 0:
         return None
 
@@ -586,6 +608,14 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
     bckAreaNorm[validMask]=clusterNzDictForSNR['areaMpc2'][validMask]/bckNzDict['areaMpc2'][validMask]
     validMask=np.logical_and(validMask, clusterNzDictForSNR['NzWeightedSum'] > 0)
     validMask=np.logical_and(validMask, bckNzDict['NzWeightedSum'] > 0)
+    if curves is not None:
+        nanArray=np.full(len(zArray), np.nan)
+        curves.update({'pz': pzWeightedMean, 'zOdds': zOdds,
+                       'nc': clusterNzDictForSNR['NzWeightedSum'], 'nb': bckNzDict['NzWeightedSum'],
+                       'numGalsCluster': clusterNzDictForSNR['Nz_total'], 'numGalsBck': bckNzDict['Nz_total'],
+                       'clusterAreaMpc2': clusterNzDictForSNR['areaMpc2'], 'bckAreaMpc2': bckNzDict['areaMpc2'],
+                       'A': np.where(validMask, bckAreaNorm, np.nan), 'delta': nanArray, 'errDelta': nanArray.copy(),
+                       'validDelta': validMask})
     if validMask.sum() > 0:
         nc=clusterNzDictForSNR['NzWeightedSum'][validMask]
         nb=bckNzDict['NzWeightedSum'][validMask]
@@ -605,6 +635,9 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
         bs_delta=(bs_nc/(A*bs_nb))-1
         errDelta=np.std(bs_delta, axis = 0)
         errDelta=np.round(errDelta, 2)
+        if curves is not None:
+            curves['delta'][validMask]=delta
+            curves['errDelta'][validMask]=errDelta
         
         # This uses the old delta method (effectively)
         zDelta=zArray[validMask]

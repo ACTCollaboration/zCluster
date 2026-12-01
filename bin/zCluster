@@ -165,11 +165,34 @@ def writePlot(objName, result, zPriorMax, plotsDir):
         plt.close()
 
 #-------------------------------------------------------------------------------------------------------------
+def writeDeltaCurvesFile(fileName, curves, RADeg, decDeg, result, weightsType, maxRMpc, zMethod,
+                         filterDeltaValues):
+    """Writes the curves filled in by clusters.estimateClusterRedshift (delta(z), errDelta(z), p(z), etc. - see
+    its docstring) to a .npz file, together with the position, the result, and the settings used. Load with
+    numpy.load(fileName). If no redshift was found, z is -99 (and delta, errDelta are NaN).
+
+    """
+    if curves is None or len(curves) == 0:
+        return
+    out={key: np.asarray(value) for key, value in curves.items() if value is not None}
+    out['RADeg']=RADeg
+    out['decDeg']=decDeg
+    out['zResult']=result['z'] if result is not None else -99.0
+    out['deltaResult']=result['delta'] if result is not None else np.nan
+    out['errDeltaResult']=result['errDelta'] if result is not None else np.nan
+    out['weightsType']=weightsType
+    out['maxRMpc']=maxRMpc
+    out['zMethod']=zMethod
+    out['filterDeltaValues']=filterDeltaValues
+    np.savez_compressed(fileName, **out)
+
+#------------------------------------------------------------------------------------------------------------
 def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outDir, zPriorMin,\
                  zPriorMax, weightsType, maxRMpc, zMethod, bckCatalogFileName, bckAreaDeg2,\
                  maskPath = None, writeGalaxyCatalogs = False, writeDensityMaps = False, writePlots = False,\
                  rank = 0, zDebias = None, fitZPOffsets = False, maxIter = 5, minBackgroundAreaMpc2 = 11,\
-                 fetchAndCacheOnly = False, estimateDensityMapParams = False, filterDeltaValues = True):
+                 fetchAndCacheOnly = False, estimateDensityMapParams = False, filterDeltaValues = True,
+                 writeDeltaCurves = False):
     """Runs zCluster algorithm on each object in catalog.
     
     """
@@ -268,6 +291,7 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                 numIter=0
                 while converged == False and numIter < maxIter:
                     numIter=numIter+1
+                    curves={} if writeDeltaCurves == True else None
                     result=clusters.estimateClusterRedshift(RADeg, decDeg, galaxyCatalog, zPriorMin,
                                                                   zPriorMax, weightsType, maxRMpc, zMethod,
                                                                   maskMap = maskMap, maskWCS = maskWCS,
@@ -275,7 +299,8 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                                                                   minBackgroundAreaMpc2 = minBackgroundAreaMpc2,
                                                                   filterDeltaValues = filterDeltaValues,
                                                                   catalogArrays = catalogArrays,
-                                                                  bckCatalogArrays = bckCatalogArrays)
+                                                                  bckCatalogArrays = bckCatalogArrays,
+                                                                  curves = curves)
                     if result is None:
                         break
                     if estimateDensityMapParams == True:
@@ -297,6 +322,11 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                         result['offsetMpc']=0.0
                         result['CS']=-99
                         result['A']=-99
+
+                if writeDeltaCurves == True:
+                    writeDeltaCurvesFile(objOutDir+os.path.sep+"deltaCurves_%s.npz" % (obj['name'].replace(" ", "_")),
+                                         curves, RADeg, decDeg, result, weightsType, maxRMpc, zMethod,
+                                         filterDeltaValues)
 
                 # We're now updating object coords in-place to whatever we think the peak is
                 # NOTE: On-the-fly z-debias gets applied here now, if active
@@ -536,6 +566,11 @@ def makeParser():
                         are left out of the output catalog. With this option, every object gets a redshift (the\
                         highest odds peak) and its delta, whatever the significance - e.g., for measuring the\
                         distribution of delta at random positions.")
+    parser.add_argument("--write-delta-curves", dest="writeDeltaCurves", action="store_true", default = False,
+                        help="Write delta(z), errDelta(z), p(z), and the cluster and background galaxy counts\
+                        behind them, for each object to <output dir>/<name>/deltaCurves_<name>.npz (load with\
+                        numpy.load). These are written even if no redshift is found - e.g., for measuring the\
+                        distribution of delta as a function of z at random positions.")
     parser.add_argument("-B", "--background-catalog", dest="bckCatalogFileName", help="A .fits table with columns\
                         in the appropriate format ('ID', 'RADeg', 'decDeg', and magnitude column names in the form\
                         'u_MAG_AUTO', 'u_MAGERR_AUTO' etc.) to be used as the background sample for delta estimates.\
@@ -745,7 +780,8 @@ if __name__ == '__main__':
                          maxIter = maxIter, minBackgroundAreaMpc2 = args.minBackgroundAreaMpc2,
                          fetchAndCacheOnly = args.fetchAndCacheOnly,
                          estimateDensityMapParams = args.estimateDensityMapParams,
-                         filterDeltaValues = args.filterDeltaValues)
+                         filterDeltaValues = args.filterDeltaValues,
+                         writeDeltaCurves = args.writeDeltaCurves)
     
     # If running under MPI, gather everything back together
     # Rank 0 process will continue with plots
