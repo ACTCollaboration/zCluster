@@ -94,6 +94,19 @@ def parseClusterCatalog(fileName):
     return catalog
 
 #-------------------------------------------------------------------------------------------------------------
+def addAltColumns(cursor):
+    """Adds the second best redshift solution columns (zAlt, deltaAlt, errDeltaAlt) to an existing redshifts
+    table, if it was made before these were added (so that interrupted runs can still be resumed).
+    
+    """
+    
+    cursor.execute("PRAGMA table_info(redshifts)")
+    columns=[row[1] for row in cursor.fetchall()]
+    for col in ['zAlt', 'deltaAlt', 'errDeltaAlt']:
+        if col not in columns:
+            cursor.execute("ALTER TABLE redshifts ADD COLUMN %s real" % (col))
+
+#-------------------------------------------------------------------------------------------------------------
 def writePlot(objName, result, zPriorMax, plotsDir):
     """Write a .pdf plot of n(z), z using the given zCluster result dictionary.
     
@@ -131,6 +144,8 @@ def writePlot(objName, result, zPriorMax, plotsDir):
         plt.xlabel("$z$")
         y=np.linspace(result['zOdds'].min(), plotMax*1.5, 4)
         plt.plot([result['z']]*len(y), y, 'k--')
+        if result['zAlt'] is not None:
+            plt.plot([result['zAlt']]*len(y), y, 'k-.', lw = 0.8)
         plt.ylim(0, plotMax*1.1)
         plt.xlim(0, zPriorMax*1.5)
         
@@ -142,7 +157,10 @@ def writePlot(objName, result, zPriorMax, plotsDir):
         
         leg=plt.legend(loc = 'upper right', numpoints = 1) 
         leg.draw_frame(False)
-        plt.title("%s (z = %.2f)" % (objName.replace("_", " "), result['z'])) 
+        if result['zAlt'] is not None:
+            plt.title("%s (z = %.2f; zAlt = %.2f)" % (objName.replace("_", " "), result['z'], result['zAlt']))
+        else:
+            plt.title("%s (z = %.2f)" % (objName.replace("_", " "), result['z'])) 
         plt.savefig(plotsDir+os.path.sep+"pz_"+objName.replace(" ", "_")+".pdf")
         plt.close()
 
@@ -151,7 +169,7 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                  zPriorMax, weightsType, maxRMpc, zMethod, bckCatalogFileName, bckAreaDeg2,\
                  maskPath = None, writeGalaxyCatalogs = False, writeDensityMaps = False, writePlots = False,\
                  rank = 0, zDebias = None, fitZPOffsets = False, maxIter = 5, minBackgroundAreaMpc2 = 11,\
-                 fetchAndCacheOnly = False, estimateDensityMapParams = False):
+                 fetchAndCacheOnly = False, estimateDensityMapParams = False, filterDeltaValues = True):
     """Runs zCluster algorithm on each object in catalog.
     
     """
@@ -166,7 +184,10 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
     matches=c.fetchall()
     if len(matches) == 0:
         c.execute("""CREATE TABLE redshifts (name text, RADeg real, decDeg real, origRADeg real, origDecDeg real, 
-                  offsetArcmin real, offsetMpc real, z real, delta real, errDelta real, CS real, A real)""")
+                  offsetArcmin real, offsetMpc real, z real, delta real, errDelta real, CS real, A real,
+                  zAlt real, deltaAlt real, errDeltaAlt real)""")
+    else:
+        addAltColumns(c)
     
     # The global database for checking if we've already measured a redshift - read only
     if os.path.exists(outDir+os.path.sep+"redshifts_global.db") == True:
@@ -224,6 +245,9 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
             obj['z']=-99
             obj['delta']=0
             obj['errDelta']=0
+            obj['zAlt']=-99
+            obj['deltaAlt']=0
+            obj['errDeltaAlt']=0
             obj['CS']=-99
             obj['A']=-99
             if len(galaxyCatalog) == 0:
@@ -249,6 +273,7 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                                                                   maskMap = maskMap, maskWCS = maskWCS,
                                                                   bckCatalog = bckCatalog, bckAreaDeg2 = bckAreaDeg2,
                                                                   minBackgroundAreaMpc2 = minBackgroundAreaMpc2,
+                                                                  filterDeltaValues = filterDeltaValues,
                                                                   catalogArrays = catalogArrays,
                                                                   bckCatalogArrays = bckCatalogArrays)
                     if result is None:
@@ -288,8 +313,18 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                         obj['z']=obj['z']+zDebias*(1+obj['z'])
                     obj['delta']=result['delta']
                     obj['errDelta']=result['errDelta']
+                    # Second best solution (if there is one)
+                    if result['zAlt'] is not None:
+                        obj['zAlt']=result['zAlt']
+                        if zDebias is not None:
+                            obj['zAlt']=obj['zAlt']+zDebias*(1+obj['zAlt'])
+                        obj['deltaAlt']=result['deltaAlt']
+                        obj['errDeltaAlt']=result['errDeltaAlt']
                     print("... %s: z = %.2f; delta = %.1f; errDelta = %.1f; offsetArcmin = %.1f; offsetMpc = %.1f; CS = %.1f; A = %.1f ..." 
                           % (obj['name'], obj['z'], obj['delta'], obj['errDelta'], obj['offsetArcmin'], obj['offsetMpc'], obj['CS'], obj['A']))
+                    if obj['zAlt'] > 0:
+                        print("... %s: zAlt = %.2f; deltaAlt = %.1f; errDeltaAlt = %.1f ..."
+                              % (obj['name'], obj['zAlt'], obj['deltaAlt'], obj['errDeltaAlt']))
                     if writeDensityMaps == True:
                         astImages.saveFITS(objOutDir+os.path.sep+"densityMap_%s.fits" % (obj['name'].replace(" ", "_")), 
                                            dMapDict['map'], dMapDict['wcs']) 
@@ -353,9 +388,10 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
 
             # Insert a row of data
             c.execute("INSERT INTO redshifts (name, RADeg, decDeg, origRADeg, origDecDeg, offsetArcmin, offsetMpc,\
-                       z, delta, errDelta, CS, A) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       z, delta, errDelta, CS, A, zAlt, deltaAlt, errDeltaAlt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                       (obj['name'], obj['RADeg'], obj['decDeg'], obj['origRADeg'], obj['origDecDeg'], 
-                       obj['offsetArcmin'], obj['offsetMpc'], obj['z'], obj['delta'], obj['errDelta'], obj['CS'], obj['A']))
+                       obj['offsetArcmin'], obj['offsetMpc'], obj['z'], obj['delta'], obj['errDelta'], obj['CS'], obj['A'],
+                       obj['zAlt'], obj['deltaAlt'], obj['errDeltaAlt']))
             conn.commit() # May want to think about how often we do this...
             
         else:
@@ -367,7 +403,8 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
             if len(globalMatches) > 0:
                 thisCursor=cGlobal
             thisCursor.execute("""SELECT z, delta, errDelta, RADeg, decDeg, origRADeg, origDecDeg, offsetArcmin, 
-                                offsetMpc, CS, A FROM redshifts WHERE name = ?""", (obj['name'],))
+                                offsetMpc, CS, A, zAlt, deltaAlt, errDeltaAlt FROM redshifts WHERE name = ?""",
+                               (obj['name'],))
             match=thisCursor.fetchone()
             obj['z']=match[0]
             obj['delta']=match[1]
@@ -380,6 +417,10 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
             obj['offsetMpc']=match[8]
             obj['CS']=match[9]
             obj['A']=match[10]
+            # NULL for rows written before the second best solution was added
+            obj['zAlt']=match[11] if match[11] is not None else -99
+            obj['deltaAlt']=match[12] if match[12] is not None else 0
+            obj['errDeltaAlt']=match[13] if match[13] is not None else 0
  
     return catalog
 
@@ -489,6 +530,12 @@ def makeParser():
                         help="The minimum area of the background region in square Mpc. Candidate redshifts that have\
                         less than this minimum background area will be filtered out of the output catalog (default: 11,\
                         which corresponds to 50%% of the background area for the standard 3-4 Mpc annulus used).")
+    parser.add_argument("--no-delta-filter", dest="filterDeltaValues", action="store_false", default = True,
+                        help="Do not require delta to be > 3 sigma at the chosen redshift. By default, the\
+                        redshift is the highest odds peak where delta > 3 sigma, and objects with no such peak\
+                        are left out of the output catalog. With this option, every object gets a redshift (the\
+                        highest odds peak) and its delta, whatever the significance - e.g., for measuring the\
+                        distribution of delta at random positions.")
     parser.add_argument("-B", "--background-catalog", dest="bckCatalogFileName", help="A .fits table with columns\
                         in the appropriate format ('ID', 'RADeg', 'decDeg', and magnitude column names in the form\
                         'u_MAG_AUTO', 'u_MAGERR_AUTO' etc.) to be used as the background sample for delta estimates.\
@@ -697,7 +744,8 @@ if __name__ == '__main__':
                          rank = rank, zDebias = zDebias, fitZPOffsets = args.fitZPOffsets,
                          maxIter = maxIter, minBackgroundAreaMpc2 = args.minBackgroundAreaMpc2,
                          fetchAndCacheOnly = args.fetchAndCacheOnly,
-                         estimateDensityMapParams = args.estimateDensityMapParams)
+                         estimateDensityMapParams = args.estimateDensityMapParams,
+                         filterDeltaValues = args.filterDeltaValues)
     
     # If running under MPI, gather everything back together
     # Rank 0 process will continue with plots
@@ -722,14 +770,16 @@ if __name__ == '__main__':
     matches=c.fetchall()
     if len(matches) == 0:
         c.execute("""CREATE TABLE redshifts (name text, RADeg real, decDeg real, origRADeg real, origDecDeg real,
-                  offsetArcmin real, offsetMpc real, z real, delta real, errDelta real, CS real, A real)""")
+                  offsetArcmin real, offsetMpc real, z real, delta real, errDelta real, CS real, A real,
+                  zAlt real, deltaAlt real, errDeltaAlt real)""")
     for obj in catalog:
         try:
             c.execute("INSERT INTO redshifts (name, RADeg, decDeg, origRADeg, origDecDeg,\
-                       offsetArcmin, offsetMpc, z, delta, errDelta, CS, A) VALUES \
-                      (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       offsetArcmin, offsetMpc, z, delta, errDelta, CS, A, zAlt, deltaAlt, errDeltaAlt) VALUES \
+                      (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                       (obj['name'], obj['RADeg'], obj['decDeg'], obj['origRADeg'], obj['origDecDeg'], obj['offsetArcmin'],
-                       obj['offsetMpc'], obj['z'], obj['delta'], obj['errDelta'], obj['CS'], obj['A']))
+                       obj['offsetMpc'], obj['z'], obj['delta'], obj['errDelta'], obj['CS'], obj['A'],
+                       obj['zAlt'], obj['deltaAlt'], obj['errDeltaAlt']))
         except:
             raise Exception("Failed to insert %s (keys: %s)" % (obj['name'], obj.keys()))
     conn.commit()

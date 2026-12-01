@@ -402,14 +402,11 @@ class PhotoRedshiftEngine:
         weights=fluxDict['weights']
         unfittable=fluxDict['unfittable']
 
-        # Mag prior (one row per galaxy)
-        absMag=magAB[:, self.magPriorBand].reshape(-1, 1)-5.0*np.log10(1e5*self.dlRange)
-        if np.ndim(self.magPriorCut) == 0:
-            pPrior=np.greater(absMag, self.magPriorCut)
-        elif len(self.magPriorCut) == 2:
-            pPrior=np.logical_and(np.greater(absMag, self.magPriorCut[0]), np.less(absMag, self.magPriorCut[1]))
-        else:
+        # Mag prior - applied batch by batch below (with the normalisation), so that p(z) is the only
+        # (galaxies x z) array held in memory (matters for big catalogs, e.g. ~300k galaxies in Rubin DP2)
+        if np.ndim(self.magPriorCut) != 0 and len(self.magPriorCut) != 2:
             raise Exception("magPriorCut should have only 1 or 2 elements")
+        distMod=5.0*np.log10(1e5*self.dlRange)
 
         # Batch size chosen to keep the (galaxies x models) work arrays to ~1 Mb each, so they stay in CPU cache
         # (in testing, this was ~3x faster than batches of ~40 Mb)
@@ -443,13 +440,21 @@ class PhotoRedshiftEngine:
             # This uses all templates at once - take max probability over templates at each z
             # NOTE: max(exp(-chiSq/2)) == exp(-min(chiSq)/2), so take the min first (far fewer exp calls)
             chiSq=chiSq.reshape([end-start, self.numModels, self.zRange.shape[0]])
-            pzArray[start:end]=np.exp(-np.min(chiSq, axis = 1)/2)
+            pz=np.exp(-np.min(chiSq, axis = 1)/2)
 
-        pzArray=pzArray*pPrior
-        # Normalise
-        pzNorm=np.trapezoid(pzArray, self.zRange, axis = 1)
-        nonZero=pzNorm != 0
-        pzArray[nonZero]=pzArray[nonZero]/pzNorm[nonZero].reshape(-1, 1)
+            # Mag prior (one row per galaxy)
+            absMag=magAB[start:end, self.magPriorBand].reshape(-1, 1)-distMod
+            if np.ndim(self.magPriorCut) == 0:
+                pPrior=np.greater(absMag, self.magPriorCut)
+            else:
+                pPrior=np.logical_and(np.greater(absMag, self.magPriorCut[0]), np.less(absMag, self.magPriorCut[1]))
+            pz=pz*pPrior
+
+            # Normalise
+            pzNorm=np.trapezoid(pz, self.zRange, axis = 1)
+            nonZero=pzNorm != 0
+            pz[nonZero]=pz[nonZero]/pzNorm[nonZero].reshape(-1, 1)
+            pzArray[start:end]=pz
 
         for galaxy, pz in zip(galaxyCatalog, pzArray):
             if calcMLRedshiftAndOdds == True:

@@ -11,6 +11,7 @@ from astLib import *
 from scipy import interpolate
 from scipy import stats
 from scipy import ndimage
+from scipy import signal
 import astropy.io.fits as pyfits
 from astropy.coordinates import SkyCoord
 from astropy.coordinates import match_coordinates_sky
@@ -41,6 +42,10 @@ def getCatalogArrays(catalog):
         The catalog must not be modified (e.g., by adding or removing galaxies) after this has been
         called, otherwise the arrays will no longer correspond to the catalog.
 
+        If the p(z) in the catalog are the rows (in order) of a single array, as set by
+        :meth:`PhotoRedshiftEngine.calcPhotoRedshifts`, 'pz' is that array rather than a copy (saving memory
+        for big catalogs), so it shares memory with the p(z) in the catalog.
+
     """
 
     hasPZ=['pz' in obj for obj in catalog]
@@ -51,7 +56,7 @@ def getCatalogArrays(catalog):
             'pzDecDeg': np.array([obj['decDeg'] for obj in pzCatalog]),
             'odds': np.array([obj['odds'] for obj in pzCatalog]),
             'zPhot': np.array([obj['zPhot'] for obj in pzCatalog]),
-            'pz': np.array([obj['pz'] for obj in pzCatalog]),
+            'pz': _stackRows([obj['pz'] for obj in pzCatalog]),
             'pz_z': None}
     for obj in catalog:
         if 'pz_z' in obj:
@@ -59,6 +64,24 @@ def getCatalogArrays(catalog):
             break
 
     return arrays
+
+#------------------------------------------------------------------------------------------------------------
+def _stackRows(rows):
+    """Returns rows (a list of 1d arrays) as a 2d array. If the rows are already, in order, all the rows of a
+    single 2d array, that array is returned (no copy); otherwise they are copied into a new array.
+
+    """
+    if len(rows) > 0:
+        base=rows[0].base if isinstance(rows[0], np.ndarray) else None
+        if (isinstance(base, np.ndarray) and base.ndim == 2 and base.shape[0] == len(rows)
+                and base.flags['C_CONTIGUOUS'] and base.dtype == rows[0].dtype):
+            baseAddress=base.__array_interface__['data'][0]
+            rowBytes=base.strides[0]
+            if all(isinstance(row, np.ndarray) and row.base is base and row.shape == base.shape[1:]
+                   and row.__array_interface__['data'][0] == baseAddress+i*rowBytes
+                   for i, row in enumerate(rows)):
+                return base
+    return np.array(rows)
 
 #------------------------------------------------------------------------------------------------------------
 _DACache={}
@@ -400,38 +423,47 @@ def makeWeightedNz(RADeg, decDeg, catalog, zPriorMax, weightsType, minDistanceMp
     keep=np.logical_not(np.less(gOdds, gOddsCut))
     #keep[:]=True # uncomment to disable gOdds weights
     pzArray=pzArray[keep]
-    rMpc=np.outer(tanArray[keep], DAArray)
-        
-    # NOTE: radial weights should have max value 1, min value 0
-    if weightsType == 'NFW':
-        # Koester, Postman et al. style radial weights (projected 2d NFW profile)
-        # We have to match area to background: so, zero weight all galaxies outside maxDistanceMpc radius
-        rWeights=np.zeros(rMpc.shape)
-        inRadius=np.logical_not(np.greater(rMpc, maxDistanceMpc))
-        rWeights[inRadius]=interpolate.splev(rMpc[inRadius], _getNFWSpline())
-        rWeights[np.less(rWeights, 0)]=0.0
-    
-    elif weightsType == 'flat':
-        # Calculate weights - set to zero for objects outside of fiducial projected distance
-        # 1 inside 1 Mpc radius, 0 otherwise
-        # Use this for background (the 1 Mpc radius just normalises area
-        rWeights=np.ones(rMpc.shape)
-        rWeights[np.greater(rMpc, maxDistanceMpc)]=0.0
-        rWeights[np.less(rMpc, minDistanceMpc)]=0.0
-        
-    elif weightsType == 'radial':
-        # Calculate weights - set to zero for objects outside of fiducial projected distance
-        # 1 if at centre coords, falls linearly with increasing radius
-        rWeights=1.0-rMpc/maxDistanceMpc
-        rWeights[np.greater(rMpc, maxDistanceMpc)]=0.0
-    
-    else:
-        raise Exception("didn't understand weightsType")
-    
+    tanArray=tanArray[keep]
+
+    # The (galaxies x z) arrays below can be large (e.g., ~0.4 Gb each for 150k galaxies and 300 z bins),
+    # so we work through the galaxies in chunks and add up the sums over galaxies
     # NOTE: zPrior applied in calculating cluster redshift later, not in counting galaxies here
-    Nz_r_odds_total=np.greater(rWeights, 0).sum(axis = 0)   # Actual number of galaxies within 1Mpc at each z AND odds > cut, regardless of weight (if using NFW, radial - for flat, Nz_total == Nz_r)
-    Nz_r_odds=np.sum(rWeights, axis = 0)                    # Number of galaxies within 1 Mpc at each z AND odds > cut
-    NzWeightedSum=np.sum(pzArray*rWeights, axis = 0)
+    Nz_r_odds_total=np.zeros(len(zArray), dtype = int)  # Actual number of galaxies within 1Mpc at each z AND odds > cut, regardless of weight (if using NFW, radial - for flat, Nz_total == Nz_r)
+    Nz_r_odds=np.zeros(len(zArray))                     # Number of galaxies within 1 Mpc at each z AND odds > cut
+    NzWeightedSum=np.zeros(len(zArray))
+    chunkSize=20000
+    for start in range(0, max(len(tanArray), 1), chunkSize):
+        rMpc=np.outer(tanArray[start:start+chunkSize], DAArray)
+        # NOTE: radial weights should have max value 1, min value 0
+        if weightsType == 'NFW':
+            # Koester, Postman et al. style radial weights (projected 2d NFW profile)
+            # We have to match area to background: so, zero weight all galaxies outside maxDistanceMpc radius
+            rWeights=np.zeros(rMpc.shape)
+            inRadius=np.logical_not(np.greater(rMpc, maxDistanceMpc))
+            if inRadius.any():  # splev raises an exception if given an empty array
+                rWeights[inRadius]=interpolate.splev(rMpc[inRadius], _getNFWSpline())
+            rWeights[np.less(rWeights, 0)]=0.0
+    
+        elif weightsType == 'flat':
+            # Calculate weights - set to zero for objects outside of fiducial projected distance
+            # 1 inside 1 Mpc radius, 0 otherwise
+            # Use this for background (the 1 Mpc radius just normalises area
+            rWeights=np.ones(rMpc.shape)
+            rWeights[np.greater(rMpc, maxDistanceMpc)]=0.0
+            rWeights[np.less(rMpc, minDistanceMpc)]=0.0
+        
+        elif weightsType == 'radial':
+            # Calculate weights - set to zero for objects outside of fiducial projected distance
+            # 1 if at centre coords, falls linearly with increasing radius
+            rWeights=1.0-rMpc/maxDistanceMpc
+            rWeights[np.greater(rMpc, maxDistanceMpc)]=0.0
+    
+        else:
+            raise Exception("didn't understand weightsType")
+
+        Nz_r_odds_total=Nz_r_odds_total+np.greater(rWeights, 0).sum(axis = 0)
+        Nz_r_odds=Nz_r_odds+np.sum(rWeights, axis = 0)
+        NzWeightedSum=NzWeightedSum+np.sum(pzArray[start:start+chunkSize]*rWeights, axis = 0)
     
     # We may as well keep track of area as well
     if areaMask is None:
@@ -455,7 +487,8 @@ def makeWeightedNz(RADeg, decDeg, catalog, zPriorMax, weightsType, minDistanceMp
 def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weightsType, maxRMpc, 
                             zMethod, maskMap = None, maskWCS = None, sanityCheckRadiusArcmin = 1.0, 
                             bckCatalog = [], bckAreaDeg2 = None, filterDeltaValues = True,
-                            minBackgroundAreaMpc2 = 11.0, catalogArrays = None, bckCatalogArrays = None):
+                            minBackgroundAreaMpc2 = 11.0, catalogArrays = None, bckCatalogArrays = None,
+                            minAltProminence = 0.1, weightsRadiusMpc = 1.0):
     """This does the actual work of estimating cluster photo-z from catalog.
     
     Assumes each object has keys 'pz' (p(z), probability distribution), 'pz_z' (corresponding redshifts at 
@@ -474,6 +507,18 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
     respectively. If not given, they will be calculated. When calling this routine more than once for the
     same catalog (e.g., when iterating on the cluster position), it is quicker to calculate these once and
     pass them in.
+
+    weightsRadiusMpc sets the projected radius (in Mpc) within which galaxies are included in the weighted
+    p(z) used to choose z (with radial weights set by weightsType). maxRMpc sets the (separate) radius of the
+    cluster region used in the delta (density contrast) calculation.
+
+    As well as the best redshift solution ('z', 'delta', 'errDelta'), a second best solution ('zAlt',
+    'deltaAlt', 'errDeltaAlt') is returned. This is the highest peak in the curve used to choose z (zOdds
+    for zMethod = 'odds', or the weighted p(z) for zMethod = 'max') that is clearly separate from the peak
+    at z. See :func:`findAltPeak` for the details (minAltProminence sets how separate it must be). The
+    second best solution has to pass the same checks as z (within the z prior range, valid background,
+    and delta > 3 sigma if filterDeltaValues is True). If there isn't one, 'zAlt', 'deltaAlt' and
+    'errDeltaAlt' are None.
             
     """
 
@@ -499,7 +544,7 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
     # Here, we do a weighted average of the p(z) distribution
     # The weighting is done according to distance from the cluster position at the z corresponding to a
     # given p(z). 
-    clusterNzDict=makeWeightedNz(RADeg, decDeg, catalog, zPriorMax, weightsType, maxDistanceMpc = 1.0,
+    clusterNzDict=makeWeightedNz(RADeg, decDeg, catalog, zPriorMax, weightsType, maxDistanceMpc = weightsRadiusMpc,
                                  areaMask = areaMask, wcs = wcs, catalogArrays = catalogArrays)
     zArray=clusterNzDict['zArray']
     if clusterNzDict['NzWeightedSum'].sum() == 0:
@@ -571,20 +616,22 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
             print("... no valid delta value ...")
             return None
         
+        # The curve used to choose z (also used for finding the second best solution below)
+        if zMethod == 'odds':
+            pzToCheck=zOdds
+        elif zMethod == 'max':
+            pzToCheck=pzWeightedMean
+        pzToCheck=applyUniformPrior(pzToCheck, zArray, zPriorMax = zPriorMax, zPriorMin = zPriorMin) 
+        # Significance (delta/errDelta > 3) is only calculated where errDelta > 0. errDelta rounds to 0 when
+        # every bootstrap sample gives the same delta - in practice, when the expected number of cluster
+        # galaxies nc is ~0 (so delta ~ -1). As before (where delta/errDelta was +inf, nan or -inf), such
+        # bins count as significant only if delta > 0.
+        significant=np.greater(delta, 0)
+        hasErr=np.greater(errDelta, 0)
+        significant[hasErr]=np.greater(delta[hasErr]/errDelta[hasErr], 3)
+
         # Optionally filter zOdds according to whether delta is > 3 sigma
         if filterDeltaValues == True:
-            if zMethod == 'odds':
-                pzToCheck=zOdds
-            elif zMethod == 'max':
-                pzToCheck=pzWeightedMean
-            pzToCheck=applyUniformPrior(pzToCheck, zArray, zPriorMax = zPriorMax, zPriorMin = zPriorMin) 
-            # Significance (delta/errDelta > 3) is only calculated where errDelta > 0. errDelta rounds to 0 when
-            # every bootstrap sample gives the same delta - in practice, when the expected number of cluster
-            # galaxies nc is ~0 (so delta ~ -1). As before (where delta/errDelta was +inf, nan or -inf), such
-            # bins count as significant only if delta > 0.
-            significant=np.greater(delta, 0)
-            hasErr=np.greater(errDelta, 0)
-            significant[hasErr]=np.greater(delta[hasErr]/errDelta[hasErr], 3)
             pzToCheck_validDelta=significant*pzToCheck[validMask]
             zIndex=np.argmax(pzToCheck_validDelta)
             z=zDelta[zIndex]
@@ -594,13 +641,72 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
                 print("... not within z prior range ...")
                 return None
         assert(np.isinf(delta_at_z) == False)
+
+        # Second best solution - must pass the same checks as z
+        validIndices=np.where(validMask)[0]
+        allowed=np.zeros(len(zArray), dtype = bool)
+        if filterDeltaValues == True:
+            allowed[validIndices]=significant
+        else:
+            allowed[validIndices]=True
+        allowed=np.logical_and(allowed, pzToCheck > 0)  # pzToCheck is zero outside the z prior range
+        altIndex=findAltPeak(pzToCheck, np.where(zArray == z)[0][0], allowed, minProminence = minAltProminence)
+        if altIndex is not None:
+            deltaIndex=np.where(validIndices == altIndex)[0][0]
+            zAlt=zArray[altIndex]
+            delta_at_zAlt=delta[deltaIndex]
+            errDelta_at_zAlt=errDelta[deltaIndex]
+        else:
+            zAlt, delta_at_zAlt, errDelta_at_zAlt=None, None, None
             
     else:
         print("... background area too small - skipping ...")
         return None
     
     return {'z': z, 'pz': pzWeightedMean, 'zOdds': zOdds, 'pz_z': zArray, 'delta': delta_at_z, 'errDelta': errDelta_at_z,
+            'zAlt': zAlt, 'deltaAlt': delta_at_zAlt, 'errDeltaAlt': errDelta_at_zAlt,
             'areaMask': areaMask, 'wcs': wcs}
+
+#-------------------------------------------------------------------------------------------------------------
+def findAltPeak(curve, mainIndex, allowed, minProminence = 0.1):
+    """Finds the second best redshift solution: the highest peak in curve (e.g., zOdds) that is clearly
+    separate from the peak containing curve[mainIndex] (the best solution).
+
+    The odds curve typically has small wiggles on the shoulders of its main peak, so a simple search for the
+    second highest local maximum would usually return one of those. Instead, a peak is only counted if:
+
+        1. Its prominence (as given by :func:`scipy.signal.find_peaks`) is >= minProminence*max(curve).
+        2. The curve dips by at least minProminence*max(curve) between it and mainIndex, below the lower of
+           the two (so it is not part of the same peak as the best solution).
+        3. allowed is True at the peak.
+
+    Args:
+        curve (:obj:`np.ndarray`): The curve used to choose the redshift (e.g., zOdds, with prior applied).
+        mainIndex (:obj:`int`): Index in curve of the best redshift solution.
+        allowed (:obj:`np.ndarray`): Boolean array, True where a solution is allowed (e.g., delta > 3 sigma).
+        minProminence (:obj:`float`): Minimum prominence and dip, as a fraction of max(curve).
+
+    Returns:
+        Index in curve of the second best solution, or None if there isn't one.
+
+    """
+
+    if curve.max() <= 0:
+        return None
+    threshold=minProminence*curve.max()
+    peakIndices, props=signal.find_peaks(curve, prominence = threshold)
+    bestIndex=None
+    for index in peakIndices:
+        if allowed[index] == False or index == mainIndex:
+            continue
+        low, high=min(index, mainIndex), max(index, mainIndex)
+        dip=min(curve[index], curve[mainIndex])-curve[low:high+1].min()
+        if dip < threshold:
+            continue
+        if bestIndex is None or curve[index] > curve[bestIndex]:
+            bestIndex=index
+
+    return bestIndex
 
 #-------------------------------------------------------------------------------------------------------------
 def estimateAreaMask(RADeg, decDeg, catalog, catalogArrays = None):

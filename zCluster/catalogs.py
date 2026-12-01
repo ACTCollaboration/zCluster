@@ -147,8 +147,12 @@ def writeRedshiftsCatalog(catalog, outFileName):
     """
     
     tab=atpy.Table()
-    keys=['name', 'RADeg', 'decDeg', 'origRADeg', 'origDecDeg', 'offsetArcmin', 'offsetMpc', 'z', 'delta', 'errDelta', 'CS', 'A']
+    keys=['name', 'RADeg', 'decDeg', 'origRADeg', 'origDecDeg', 'offsetArcmin', 'offsetMpc', 'z', 'delta', 'errDelta', 'CS', 'A',
+          'zAlt', 'deltaAlt', 'errDeltaAlt']
     for key in keys:
+        # Catalogs from older code (or the null test) may not have the second best solution
+        if key in ['zAlt', 'deltaAlt', 'errDeltaAlt'] and not all(key in obj for obj in catalog):
+            continue
         arr=[]
         for obj in catalog:
             arr.append(obj[key])
