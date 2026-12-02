@@ -377,12 +377,20 @@ class PhotoRedshiftEngine:
 
     
     def calcPhotoRedshifts(self, galaxyCatalog, calcMLRedshiftAndOdds = False, returnPZ = True,
-                           storeBestFitSEDModels = False):
+                           storeBestFitSEDModels = False, refineZPhot = True):
         """Calculates photometric redshifts and adds to the galaxy catalog in place.
         
         NOTE: since normally we're normally only interested in p(z), this only returns
         the maximum likelihood z and BPZ-style odds parameter if calcMLRedshiftAndOdds = True.
-        
+
+        Args:
+            calcMLRedshiftAndOdds (bool, optional): If True, add 'zPhot' and 'odds' to each galaxy.
+            returnPZ (bool, optional): If True, add 'pz' (stored as float32, to save memory) and 'pz_z' to
+                each galaxy. If False, p(z) is never held in memory for the whole catalog, so memory use
+                does not grow with catalog size x number of redshift grid points (useful for fine z grids).
+            refineZPhot (bool, optional): If True, 'zPhot' is refined to sub-grid precision by fitting a
+                parabola to ln p(z) around the peak (see :meth:`calculateMLRedshiftAndOdds`).
+
         """
                
         # Note that we now aren't checking for junk/bad bands in the catalogue
@@ -415,7 +423,10 @@ class PhotoRedshiftEngine:
         modelFluxT=self.modelFlux.T
         modelFlux2T=self.modelFlux2.T
         numGals=len(galaxyCatalog)
-        pzArray=np.zeros([numGals, self.zRange.shape[0]])
+        # p(z) for the whole catalog is only kept if asked for - zPhot and odds are calculated batch by batch.
+        # float32 halves memory use, and is plenty precise for p(z)
+        if returnPZ == True:
+            pzArray=np.zeros([numGals, self.zRange.shape[0]], dtype = np.float32)
         for start in range(0, numGals, batchSize):
             end=min(start+batchSize, numGals)
             f=sedFlux[start:end]
@@ -454,23 +465,31 @@ class PhotoRedshiftEngine:
             pzNorm=np.trapezoid(pz, self.zRange, axis = 1)
             nonZero=pzNorm != 0
             pz[nonZero]=pz[nonZero]/pzNorm[nonZero].reshape(-1, 1)
-            pzArray[start:end]=pz
 
-        for galaxy, pz in zip(galaxyCatalog, pzArray):
+            # ML redshift and odds are calculated from the (float64) p(z) of this batch
             if calcMLRedshiftAndOdds == True:
-                zp, odds=self.calculateMLRedshiftAndOdds(pz, dzOdds = 0.2)
-                galaxy['zPhot']=zp
-                galaxy['odds']=odds
+                for i in range(end-start):
+                    zp, odds=self.calculateMLRedshiftAndOdds(pz[i], dzOdds = 0.2, refine = refineZPhot)
+                    galaxyCatalog[start+i]['zPhot']=zp
+                    galaxyCatalog[start+i]['odds']=odds
             if returnPZ == True:
+                pzArray[start:end]=pz
+
+        if returnPZ == True:
+            for galaxy, pz in zip(galaxyCatalog, pzArray):
                 galaxy['pz']=pz
                 galaxy['pz_z']=self.zRange
         
 
-    def calculateMLRedshiftAndOdds(self, pz, dzOdds = 0.2, method = 'max'):
+    def calculateMLRedshiftAndOdds(self, pz, dzOdds = 0.2, method = 'max', refine = False):
         """Calculates maximum likelihood z and BPZ/EAZY style odds for given pz, zArray
         
         Method == 'max' finds z based on max peak in pz
         Method == 'odds' finds z based on z at which odds is maximised
+
+        If refine is True (method == 'max' only), z is refined to sub-grid precision by fitting a parabola to
+        ln p(z) at the peak grid point and its two neighbours (exact if the peak is Gaussian), so the
+        discreteness of the redshift grid does not limit the precision of z. The odds are unaffected.
         
         """
         
@@ -478,7 +497,8 @@ class PhotoRedshiftEngine:
         zGridStep=self.zRange[1]-self.zRange[0]
         def zToIndex(zs):
             return (np.array(zs)-self.zRange[0])/zGridStep
-        z=self.zRange[np.argmax(pz)]
+        peakIndex=np.argmax(pz)
+        z=self.zRange[peakIndex]
 
         if method == 'max':
             zMin=z-dzOdds
@@ -491,6 +511,8 @@ class PhotoRedshiftEngine:
             if indexMax > pz.shape[0]-1:
                 indexMax=pz.shape[0]-1
             odds=np.trapezoid(pz[indexMin:indexMax], self.zRange[indexMin:indexMax])
+            if refine == True:
+                z=z+self._peakOffset(pz, peakIndex)*zGridStep
         
         elif method == 'odds':
             zOdds=[]
@@ -511,6 +533,26 @@ class PhotoRedshiftEngine:
             odds=zOdds[zOdds.tolist().index(zOdds.max())]    
     
         return [z, odds]
+
+
+    def _peakOffset(self, pz, peakIndex):
+        """Returns the offset (in units of grid steps, in the range -0.5 to 0.5) of the vertex of a parabola
+        through ln p(z) at peakIndex and its two neighbours, relative to peakIndex. Returns 0 if this can't be
+        done (peak at the edge of the grid, a neighbour with p(z) = 0, or a flat top).
+
+        """
+        if peakIndex == 0 or peakIndex == pz.shape[0]-1:
+            return 0.0
+        y=pz[peakIndex-1:peakIndex+2]
+        if np.any(y <= 0):
+            return 0.0
+        l=np.log(y)
+        curvature=l[0]-2*l[1]+l[2]
+        if curvature >= 0:
+            return 0.0
+        offset=0.5*(l[0]-l[2])/curvature
+
+        return float(np.clip(offset, -0.5, 0.5))
 
 
     def estimateStellarMasses(self, galaxyCatalog, stellarMassModelDir, z = None):

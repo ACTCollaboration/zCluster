@@ -15,11 +15,13 @@ with ``pip install robotframework``.
    them (not whatever version of **zCluster** happens to be installed), so there is no need to
    re-install before testing a change.
 
-There are two test suites:
+There are three test suites:
 
 * ``zCluster_regression.robot`` - runs **zCluster** on a single cluster from ``examples/400SDSmall.csv``
   for each of several databases, and checks the results against stored reference values. This is the
   suite to run routinely, e.g., after making changes to the code.
+* ``photoRedshiftEngine.robot`` - quick, offline checks of the photometric redshift engine (see
+  :ref:`PhotoRedshiftEngineTests` below). Also worth running routinely.
 * ``retrievers.robot`` - checks that each of the supported photometric databases can still be queried.
   This is not part of the routine tests - see :ref:`RetrieverChecks` below.
 
@@ -65,7 +67,23 @@ The updated ``tests/reference.json`` should then be committed along with the cha
 value is also written automatically the first time a test for a new database is run.
 
 
-.. _RetrieverChecks:
+.. _PhotoRedshiftEngineTests:
+
+Photometric redshift engine tests
+=================================
+
+The ``photoRedshiftEngine.robot`` suite tests ``PhotoRedshiftEngine`` directly, using synthetic galaxies
+made from one of its own SED templates at known redshifts that fall between the points of the redshift
+grid. No remote databases are queried, and the suite takes well under a minute to run:
+
+.. code-block:: text
+
+   robot --outputdir tests/results tests/photoRedshiftEngine.robot
+
+It checks that the maximum likelihood photo-z (``zPhot``) is refined to better than the redshift grid
+step, that this refinement does not change the odds, that p(z) is stored (as float32) normalised, and
+that ``returnPZ = False`` gives the same ``zPhot`` and odds without keeping p(z) in memory.
+
 
 Checking the database retrievers
 ================================
