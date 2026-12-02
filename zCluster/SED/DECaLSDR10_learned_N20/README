@@ -1,0 +1,37 @@
+DECaLSDR10_learned_N20
+======================
+
+20 SED templates learned from DECaLS DR10 photometry (g, r, i, z, W1, W2) of galaxies with spectroscopic
+redshifts, using makeDECaLSDR10Templates.py (a vectorised variant of the template learning method of
+Crenshaw & Connolly 2020, AJ, 160, 191). This is the default template set for DECaLS in zCluster.
+
+The templates are written in rest-frame wavelength (Angstroms), F_lambda (normalised to 1 at 5500
+Angstroms), sorted from red to blue.
+
+How they were made
+------------------
+
+Command (run September 2026):
+
+    python makeDECaLSDR10Templates.py \
+        DECaLSDR10_spec-z_matched_pickles/DECaLSDR10_DESI_spec-z_matched_1000000.pkl \
+        DECaLSDR10_spec-z_matched_pickles/DECaLSDR10_SDSS_spec-z_matched_1000000.pkl -N 20
+
+All other settings are the script defaults: 150,000 training galaxies drawn at random from each catalog
+(0.02 < z_spec < 1.6, at least 4 good bands including r; 20% held out for testing), starting templates
+chosen from the COSMOS_FINAL, EAZY_v1.0, uvista_nmf, COSMOScustom2PlusAGNs and CWW template sets
+(93 templates), 20 training rounds, error floor 0.03 mag, smoothness 300, ridge 0.003, chi-squared clip
+at the 95th percentile, random seed 1234.
+
+Training data: pickled lists of DECaLS DR10 galaxies matched to DESI EDR and SDSS DR16 spec-zs within
+the DECaLS footprint, made by the spec-z test script (test-phot-zs_DECaLSDR10.py, now test-phot-zs.py
+-S DECaLSDR10). DECaLSDR10_DESI_spec-z_matched_1000000.pkl is 135,971,811 bytes;
+DECaLSDR10_SDSS_spec-z_matched_1000000.pkl is 344,721,045 bytes.
+
+Re-running the command above (with makeDECaLSDR10Templates.py as of commit 9953b76 in the test-phot-zs
+repository) reproduces these 20 template files byte for byte (checked December 2026; this needs ~4.2 GB
+of memory and takes ~80 seconds).
+
+Performance on 10,000 held-out galaxies at training time: bias -0.0015, NMAD 0.0303, outlier fraction
+(|dz|/(1+z) > 0.15) 0.073, fraction with |dz|/(1+z) < 0.06 of 0.811 (COSMOScustom2PlusAGNs templates:
+bias 0.0257, NMAD 0.0362, 0.096, 0.707).
