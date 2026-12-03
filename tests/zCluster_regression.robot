@@ -4,7 +4,7 @@ Documentation       Regression tests: run zCluster on a single cluster from 400S
 ...                 supported database and compare against stored reference results. The DECaLS tests use the
 ...                 DECaLSDR10_learned_N20 template set (-T); the others use the default (EAZY_v1.0+CWW).
 ...                 The runs use --filter delta --write-delta, as the reference results were made with the
-...                 delta > 3 sigma filter that was the default in zCluster v0.5.x and earlier.
+...                 delta > 3 sigma filter that was the default in zCluster up to v0.6.0.
 ...
 ...                 Run from the repository root with:
 ...                 robot --outputdir tests/results tests/zCluster_regression.robot
