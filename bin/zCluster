@@ -882,6 +882,10 @@ if __name__ == '__main__':
             else:
                 comm.send(catalog, dest = 0, tag = 11)
                 return None
+
+        # Nothing was measured if only fetching catalogs (and the objects don't have the result keys)
+        if args.fetchAndCacheOnly == True:
+            return catalog
                     
         # Makes a global .db file (might be useful) after run complete
         if os.path.exists(outDir+os.path.sep+"redshifts_global.db") == True:
