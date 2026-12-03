@@ -71,6 +71,43 @@ def update_rcParams(dict={}):
         plt.rcParams[key] = dict[key]
         
 #-------------------------------------------------------------------------------------------------------------
+def makeRandomPositionsFile(fileName, args, catalogFileName):
+    """Makes the random positions catalog for --random-positions-test, or checks that an existing one (from an
+    earlier run) was made with the same settings - so that results from different random positions are never
+    mixed up.
+
+    """
+    settings={'NRANDOM': args.numRandomPositions, 'SEED': args.randomSeed,
+              'FOOTPRNT': ",".join(os.path.basename(f) for f in args.footprintFileNames),
+              'EXCLARCM': args.randomExclusionArcmin, 'MINABSB': args.randomMinAbsGalLat,
+              'CATALOG': os.path.basename(catalogFileName)}
+    if os.path.exists(fileName):
+        tab=atpy.Table().read(fileName)
+        different=[key for key in settings if str(tab.meta.get(key)) != str(settings[key])]
+        if len(different) > 0:
+            raise Exception("%s was made with different settings (%s) - remove the randomPositions directory, or"
+                            " use a different output label (-o), to make new random positions"
+                            % (fileName, ", ".join("%s: %s, now %s" % (key, tab.meta.get(key), settings[key])
+                                                   for key in different)))
+        print(">>> Random positions test: using random positions from %s" % (fileName))
+        return
+    print(">>> Random positions test: making %d random positions within footprint %s ..."
+          % (args.numRandomPositions, " + ".join(args.footprintFileNames)))
+    footprint=randoms.Footprint(args.footprintFileNames)
+    catalog=parseClusterCatalog(catalogFileName)
+    tab, areas=randoms.makeRandomPositions(footprint, args.numRandomPositions,
+                                           excludeRADeg = np.array([obj['RADeg'] for obj in catalog]),
+                                           excludeDecDeg = np.array([obj['decDeg'] for obj in catalog]),
+                                           excludeRadiusArcmin = args.randomExclusionArcmin,
+                                           minAbsGalLatDeg = args.randomMinAbsGalLat, seed = args.randomSeed)
+    tab.meta.update(settings)
+    tab.meta['AREA']=areas['footprintAreaDeg2']
+    tab.meta['USEDAREA']=areas['usedAreaDeg2']
+    tab.write(fileName, overwrite = True)
+    print("... footprint area %.1f deg2 (%.1f deg2 after the Galactic latitude and exclusion cuts) ..."
+          % (areas['footprintAreaDeg2'], areas['usedAreaDeg2']))
+
+#-------------------------------------------------------------------------------------------------------------
 def parseClusterCatalog(fileName):
     """Parses .fits or .csv table with name, RADeg, decDeg columns into dictionary list.
     
@@ -594,6 +631,29 @@ def makeParser():
                         help = "The location of a file containing username (first line), password (second line),\
                         for login to e.g., ESO Portal (this option is only currently used for the KIDSDR3\
                         database option).")
+    parser.add_argument("--random-positions-test", dest="numRandomPositions", type = int, default = None,
+                        help="After running on the catalog, also run on this many random positions within the\
+                        survey footprint (given with --footprint), with the same settings, and report the optSNR\
+                        thresholds above which 0.1, 0.5, 1, 2, 5, and 10%% of random positions are found (i.e.,\
+                        the chance detection rate for each threshold), and how many catalog objects pass each of\
+                        them. Output goes in <output dir>/randomPositions/. Objects already measured (in the\
+                        catalog or at the random positions) are not measured again, so the main catalog is\
+                        skipped over quickly if it has already been run. Note that a threshold set by only a\
+                        few random positions is noisy (e.g., 0.1%% of 2000 random positions is 2), so use\
+                        more random positions for the lowest rates.")
+    parser.add_argument("--footprint", dest="footprintFileNames", nargs = "+", default = None,
+                        help="Survey footprint file(s) for --random-positions-test: FITS images with a WCS (pixels\
+                        with non-zero values are inside the footprint) and/or MOC FITS files (needs the mocpy\
+                        package). If more than one file is given, the footprint is their union.")
+    parser.add_argument("--random-exclusion-arcmin", dest="randomExclusionArcmin", type = float, default = 5.0,
+                        help="For --random-positions-test: random positions within this distance of any object\
+                        in the catalog are not used (default: 5).")
+    parser.add_argument("--random-min-abs-glat", dest="randomMinAbsGalLat", type = float, default = 20.0,
+                        help="For --random-positions-test: random positions with Galactic latitude |b| below\
+                        this (in degrees) are not used (default: 20, as areas closer to the Galactic plane are\
+                        not usable for finding clusters). Set to 0 for no cut.")
+    parser.add_argument("--random-seed", dest="randomSeed", type = int, default = 1,
+                        help="For --random-positions-test: seed for drawing the random positions (default: 1).")
     
     return parser
     
@@ -641,6 +701,14 @@ if __name__ == '__main__':
 
     if method not in ['odds', 'max']:
         raise Exception("method must be 'odds' or 'max'")
+
+    if args.numRandomPositions is not None:
+        if args.footprintFileNames is None:
+            raise Exception("--random-positions-test needs the survey footprint, given with --footprint")
+        if args.name is not None:
+            raise Exception("--random-positions-test can't be used together with -n")
+        if args.numRandomPositions < 1:
+            raise Exception("--random-positions-test needs a positive number of random positions")
     
     if weightsType not in ['flat', 'radial', 'NFW']:
         raise Exception("weights must be 'flat', 'radial', or 'NFW'")
@@ -769,62 +837,97 @@ if __name__ == '__main__':
         if foundObj == False:
             raise Exception("didn't find %s in input catalog" % (args.name))
 
-    if MPIEnabled == True:
-        # New - bit clunky but distributes more evenly
-        rankCatalogs={}
-        rankCounter=0
-        for objDict in catalog:
-            if rankCounter not in rankCatalogs:
-                rankCatalogs[rankCounter]=[]
-            rankCatalogs[rankCounter].append(objDict)
-            rankCounter=rankCounter+1
-            if rankCounter > size-1:
-                rankCounter=0
-        if rank in rankCatalogs.keys():
-            catalog=rankCatalogs[rank]
-        else:
-            catalog=[]
+    def runCatalog(catalog, outDir, outFileName):
+        """Runs zCluster on catalog (split between MPI processes, if enabled), writing results to outDir and
+        outFileName. Returns the results for the whole catalog on the rank 0 process, and None on the others.
 
-    catalog=runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outDir,
-                         zPriorMin, zPriorMax, weightsType, maxRMpc, method, bckCatalogFileName, bckAreaDeg2,
-                         maskPath = maskPath, writeGalaxyCatalogs = writeGalaxyCatalogs, 
-                         writeDensityMaps = args.writeDensityMaps, writePlots = writePlots, 
-                         rank = rank, zDebias = zDebias, fitZPOffsets = args.fitZPOffsets,
-                         maxIter = maxIter, minBackgroundAreaMpc2 = args.minBackgroundAreaMpc2,
-                         fetchAndCacheOnly = args.fetchAndCacheOnly,
-                         estimateDensityMapParams = args.estimateDensityMapParams,
-                         filterMethod = None if args.filterMethod == 'none' else args.filterMethod,
-                         minOptSNR = args.minOptSNR,
-                         writeDeltaCurves = args.writeDeltaCurves)
-    
-    # If running under MPI, gather everything back together
-    # Rank 0 process will continue with plots
-    if MPIEnabled == True:
+        """
+        if MPIEnabled == True:
+            # New - bit clunky but distributes more evenly
+            rankCatalogs={}
+            rankCounter=0
+            for objDict in catalog:
+                if rankCounter not in rankCatalogs:
+                    rankCatalogs[rankCounter]=[]
+                rankCatalogs[rankCounter].append(objDict)
+                rankCounter=rankCounter+1
+                if rankCounter > size-1:
+                    rankCounter=0
+            if rank in rankCatalogs.keys():
+                catalog=rankCatalogs[rank]
+            else:
+                catalog=[]
+
+        catalog=runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outDir,
+                             zPriorMin, zPriorMax, weightsType, maxRMpc, method, bckCatalogFileName, bckAreaDeg2,
+                             maskPath = maskPath, writeGalaxyCatalogs = writeGalaxyCatalogs, 
+                             writeDensityMaps = args.writeDensityMaps, writePlots = writePlots, 
+                             rank = rank, zDebias = zDebias, fitZPOffsets = args.fitZPOffsets,
+                             maxIter = maxIter, minBackgroundAreaMpc2 = args.minBackgroundAreaMpc2,
+                             fetchAndCacheOnly = args.fetchAndCacheOnly,
+                             estimateDensityMapParams = args.estimateDensityMapParams,
+                             filterMethod = None if args.filterMethod == 'none' else args.filterMethod,
+                             minOptSNR = args.minOptSNR,
+                             writeDeltaCurves = args.writeDeltaCurves)
+        
+        # If running under MPI, gather everything back together
+        # Rank 0 process will continue with plots
+        if MPIEnabled == True:
+            if rank == 0:
+                wholeCatalog=catalog
+                for i in range(1, size):
+                    catalogPart=comm.recv(source = i, tag = 11)
+                    wholeCatalog=wholeCatalog+catalogPart
+                catalog=wholeCatalog
+            else:
+                comm.send(catalog, dest = 0, tag = 11)
+                return None
+                    
+        # Makes a global .db file (might be useful) after run complete
+        if os.path.exists(outDir+os.path.sep+"redshifts_global.db") == True:
+            os.remove(outDir+os.path.sep+"redshifts_global.db")
+        print(">>> Updating global redshifts .db file ...")
+        conn=sqlite3.connect(outDir+os.path.sep+"redshifts_global.db")
+        c=conn.cursor()
+        createRedshiftsTable(c)
+        for obj in catalog:
+            try:
+                insertResult(c, obj)
+            except:
+                raise Exception("Failed to insert %s (keys: %s)" % (obj['name'], obj.keys()))
+        conn.commit()
+        conn.close()
+        
+        catalogs.writeRedshiftsCatalog(catalog, outFileName, writeDelta = args.writeDelta)
+
+        return catalog
+
+    numCatalog=len(catalog)
+    catalog=runCatalog(catalog, outDir, outFileName)
+
+    # Optional random positions test, with the same settings
+    if args.numRandomPositions is not None:
+        randomsDir=outDir+os.path.sep+"randomPositions"
+        randomsFileName=randomsDir+os.path.sep+"randomPositions.fits"
         if rank == 0:
-            wholeCatalog=catalog
-            for i in range(1, size):
-                catalogPart=comm.recv(source = i, tag = 11)
-                wholeCatalog=wholeCatalog+catalogPart
-            catalog=wholeCatalog
-        else:
-            comm.send(catalog, dest = 0, tag = 11)
-            sys.exit()
-                
-    # Makes a global .db file (might be useful) after run complete
-    if os.path.exists(outDir+os.path.sep+"redshifts_global.db") == True:
-        os.remove(outDir+os.path.sep+"redshifts_global.db")
-    print(">>> Updating global redshifts .db file ...")
-    conn=sqlite3.connect(outDir+os.path.sep+"redshifts_global.db")
-    c=conn.cursor()
-    createRedshiftsTable(c)
-    for obj in catalog:
-        try:
-            insertResult(c, obj)
-        except:
-            raise Exception("Failed to insert %s (keys: %s)" % (obj['name'], obj.keys()))
-    conn.commit()
-    conn.close()
-    
-    catalogs.writeRedshiftsCatalog(catalog, outFileName, writeDelta = args.writeDelta)
+            os.makedirs(randomsDir, exist_ok = True)
+            makeRandomPositionsFile(randomsFileName, args, catalogFileName)
+        if MPIEnabled == True:
+            comm.Barrier()
+        randomsCatalog=parseClusterCatalog(randomsFileName)
+        if rank == 0:
+            print(">>> Random positions test: running on %d random positions ..." % (len(randomsCatalog)))
+        randomsCatalog=runCatalog(randomsCatalog, randomsDir, randomsDir+os.path.sep+"zCluster_randomPositions.fits")
+        if rank == 0 and args.fetchAndCacheOnly == False:
+            tab, summary=randoms.analyseRandomPositions(randomsCatalog, len(randomsCatalog), catalogResults = catalog,
+                                                        numCatalog = numCatalog)
+            tab.meta['CATALOG']=os.path.basename(catalogFileName)
+            tab.meta['DATABASE']=database
+            tab.write(randomsDir+os.path.sep+"optSNRThresholds.fits", overwrite = True)
+            with open(randomsDir+os.path.sep+"optSNRThresholds.txt", "w") as outFile:
+                outFile.write(summary+"\n")
+            print(summary)
+            print(">>> Written %s and %s" % (randomsDir+os.path.sep+"optSNRThresholds.txt",
+                                            randomsDir+os.path.sep+"optSNRThresholds.fits"))
     
         
