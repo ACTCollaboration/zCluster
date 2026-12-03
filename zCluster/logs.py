@@ -20,6 +20,55 @@ import faulthandler
 
 logger=logging.getLogger('zCluster')
 
+# What this process is currently working on (e.g., a cluster name) - added to the start of each log message
+_context=None
+
+#-------------------------------------------------------------------------------------------------------------
+def setContext(label):
+    """Sets what this process is working on (e.g., the name of an object), which is then added to the start
+    of every log message (as ``label: message``) until :func:`clearContext` is called - so that each line of
+    the log makes sense on its own, even when several MPI processes are writing to it.
+
+    """
+    global _context
+    _context=label
+
+#-------------------------------------------------------------------------------------------------------------
+def clearContext():
+    """Stops adding a label (set with :func:`setContext`) to the start of log messages."""
+    global _context
+    _context=None
+
+#-------------------------------------------------------------------------------------------------------------
+class LineFormatter(logging.Formatter):
+    """Formats log messages so that every line - including each line of a multi-line message, such as a
+    traceback - starts with the time, the MPI rank (if given), and the context (see :func:`setContext`).
+
+    """
+
+    def __init__(self, rank = None):
+        super().__init__(datefmt = "%Y-%m-%d %H:%M:%S")
+        self.rankPrefix="" if rank is None else "[rank %d] " % (rank)
+
+    def format(self, record):
+        msg=record.getMessage()
+        if record.exc_info:
+            msg=msg+"\n"+self.formatException(record.exc_info)
+        prefix="%s - %s" % (self.formatTime(record, self.datefmt), self.rankPrefix)
+        context=getattr(record, 'context', None)
+        if context is not None:
+            prefix=prefix+"%s: " % (context)
+        return "\n".join(prefix+line for line in msg.rstrip("\n").split("\n"))
+
+#-------------------------------------------------------------------------------------------------------------
+class ContextFilter(logging.Filter):
+    """Attaches the current context (see :func:`setContext`) to each log record."""
+
+    def filter(self, record):
+        if not hasattr(record, 'context'):
+            record.context=_context
+        return True
+
 #-------------------------------------------------------------------------------------------------------------
 class AppendFileHandler(logging.Handler):
     """A logging handler that appends each message to a file in a single write, so that several processes
@@ -58,6 +107,9 @@ def setUpLogging(logFileName = None, rank = None):
         rank (:obj:`int`, optional): The MPI rank of this process. If given, each line is labelled with it, so
             that all processes can share one log file.
 
+    Each line of the log starts with the time, the MPI rank (if given), and what the process is working on
+    (if set with :func:`setContext`), so that it makes sense on its own.
+
     Returns:
         The ``zCluster`` logger.
 
@@ -68,14 +120,13 @@ def setUpLogging(logFileName = None, rank = None):
     for handler in list(logger.handlers):
         logger.removeHandler(handler)
         handler.close()
-    prefix="" if rank is None else "[rank %d] " % (rank)
-    formatter=logging.Formatter("%(asctime)s - "+prefix+"%(message)s", datefmt = "%Y-%m-%d %H:%M:%S")
-    handler=logging.StreamHandler(sys.stdout)
-    handler.setFormatter(formatter)
-    logger.addHandler(handler)
+    formatter=LineFormatter(rank = rank)
+    handlers=[logging.StreamHandler(sys.stdout)]
     if logFileName is not None:
-        handler=AppendFileHandler(logFileName)
+        handlers.append(AppendFileHandler(logFileName))
+    for handler in handlers:
         handler.setFormatter(formatter)
+        handler.addFilter(ContextFilter())
         logger.addHandler(handler)
     # Python tracebacks on hard crashes (e.g., segmentation faults in compiled code) go to stderr
     faulthandler.enable()
@@ -112,9 +163,9 @@ def installExceptionHook(comm = None):
         else:
             msg="".join(traceback.format_exception(excType, excValue, excTraceback)).rstrip()
             if comm is not None:
-                logger.critical("CRASHED - aborting all MPI processes:\n%s" % (msg))
+                logger.critical("CRASHED - aborting all MPI processes\n%s" % (msg))
             else:
-                logger.critical("CRASHED:\n%s" % (msg))
+                logger.critical("CRASHED\n%s" % (msg))
         if comm is not None:
             sys.stdout.flush()
             sys.stderr.flush()
@@ -180,6 +231,7 @@ class Watchdog:
             label, t0=self.label, self.t0
             frame=sys._current_frames().get(self.mainThreadId)
             stack="".join(traceback.format_stack(frame)).rstrip() if frame is not None else "(unknown)"
-            logger.warning("WARNING: still working on %s after %.0f min - this process may be stuck."
-                           " It is currently at:\n%s" % (label, (time.time()-t0)/60, stack))
+            what="" if label == _context else " on %s" % (label)
+            logger.warning("WARNING: still working%s after %.0f min - this process may be stuck."
+                           " It is currently at:\n%s" % (what, (time.time()-t0)/60, stack))
             self._schedule()

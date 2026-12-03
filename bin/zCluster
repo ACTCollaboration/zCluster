@@ -94,9 +94,9 @@ def makeRandomPositionsFile(fileName, args, catalogFileName):
                             " use a different output label (-o), to make new random positions"
                             % (fileName, ", ".join("%s: %s, now %s" % (key, tab.meta.get(key), settings[key])
                                                    for key in different)))
-        logger.info(">>> Random positions test: using random positions from %s" % (fileName))
+        logger.info("Random positions test: using random positions from %s" % (fileName))
         return
-    logger.info(">>> Random positions test: making %d random positions within footprint %s ..."
+    logger.info("Random positions test: making %d random positions within footprint %s"
           % (args.numRandomPositions, " + ".join(args.footprintFileNames)))
     footprint=randoms.Footprint(args.footprintFileNames)
     catalog=parseClusterCatalog(catalogFileName)
@@ -109,7 +109,7 @@ def makeRandomPositionsFile(fileName, args, catalogFileName):
     tab.meta['AREA']=areas['footprintAreaDeg2']
     tab.meta['USEDAREA']=areas['usedAreaDeg2']
     tab.write(fileName, overwrite = True)
-    logger.info("... footprint area %.1f deg2 (%.1f deg2 after the Galactic latitude and exclusion cuts) ..."
+    logger.info("footprint area %.1f deg2 (%.1f deg2 after the Galactic latitude and exclusion cuts)"
           % (areas['footprintAreaDeg2'], areas['usedAreaDeg2']))
 
 #-------------------------------------------------------------------------------------------------------------
@@ -313,8 +313,9 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
     count=0
     for obj in catalog:
         count=count+1
+        logs.setContext(obj['name'])
         watchdog.start(obj['name'])
-        logger.info(">>> %s (%d/%d):" % (obj['name'], count, len(catalog)))
+        logger.info("starting (%d/%d)" % (count, len(catalog)))
         objOutDir=outDir+os.path.sep+obj['name']
         os.makedirs(objOutDir, exist_ok = True)
                             
@@ -339,7 +340,7 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
             obj['offsetArcmin']=0
             obj.update(NO_RESULT_VALUES)
             if len(galaxyCatalog) == 0:
-                logger.info("... no galaxies in the retrieved catalog")
+                logger.info("no galaxies in the retrieved catalog - skipping")
                 continue
             if galaxyCatalog is not None:
                 
@@ -420,12 +421,12 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                         obj['errDeltaAlt']=result['errDeltaAlt']
                         obj['NExcessAlt']=result['NExcessAlt']
                         obj['optSNRAlt']=result['optSNRAlt']
-                    logger.info("... %s: z = %.2f; optSNR = %.1f; NExcess = %.1f; delta = %.1f; errDelta = %.1f; offsetArcmin = %.1f; offsetMpc = %.1f; CS = %.1f; A = %.1f ..." 
-                          % (obj['name'], obj['z'], obj['optSNR'], obj['NExcess'], obj['delta'], obj['errDelta'],
+                    logger.info("z = %.2f; optSNR = %.1f; NExcess = %.1f; delta = %.1f; errDelta = %.1f; offsetArcmin = %.1f; offsetMpc = %.1f; CS = %.1f; A = %.1f" 
+                          % (obj['z'], obj['optSNR'], obj['NExcess'], obj['delta'], obj['errDelta'],
                              obj['offsetArcmin'], obj['offsetMpc'], obj['CS'], obj['A']))
                     if obj['zAlt'] > 0:
-                        logger.info("... %s: zAlt = %.2f; optSNRAlt = %.1f; NExcessAlt = %.1f; deltaAlt = %.1f; errDeltaAlt = %.1f ..."
-                              % (obj['name'], obj['zAlt'], obj['optSNRAlt'], obj['NExcessAlt'], obj['deltaAlt'],
+                        logger.info("zAlt = %.2f; optSNRAlt = %.1f; NExcessAlt = %.1f; deltaAlt = %.1f; errDeltaAlt = %.1f"
+                              % (obj['zAlt'], obj['optSNRAlt'], obj['NExcessAlt'], obj['deltaAlt'],
                                  obj['errDeltaAlt']))
                     if writeDensityMaps == True:
                         astImages.saveFITS(objOutDir+os.path.sep+"densityMap_%s.fits" % (obj['name'].replace(" ", "_")), 
@@ -481,7 +482,7 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                                                  idKeyToUse = 'id', 
                                                  addInfo = [{'key': 'r', 'fmt': '%.3f'}, {'key': 'zPhot', 'fmt': '%.2f'}]) 
                     except:
-                        logger.info("... couldn't write .reg file (missing key?) ...")
+                        logger.info("couldn't write .reg file (missing key?)")
                         pass
 
                 if writePlots == True:
@@ -493,7 +494,7 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
             conn.commit() # May want to think about how often we do this...
             
         else:
-            logger.info("... already measured photo-z ...")
+            logger.info("already measured - using the earlier result")
             # Prefer the global result, if it exists
             # NOTE: This is dumb if multiple objects have the same name but slightly different coords!
             if len(matches) > 0:
@@ -502,6 +503,7 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                 thisCursor=cGlobal
             readResult(thisCursor, obj)
     watchdog.stop()
+    logs.clearContext()
     return catalog
 
 #-------------------------------------------------------------------------------------------------------------
@@ -906,9 +908,9 @@ if __name__ == '__main__':
         # If running under MPI, gather everything back together
         # Rank 0 process will continue with plots
         if MPIEnabled == True:
-            logger.info(">>> Finished %d objects" % (len(catalog)))
+            logger.info("Finished %d objects" % (len(catalog)))
             if rank == 0:
-                logger.info(">>> Collecting results from the other MPI processes ...")
+                logger.info("Collecting results from the other MPI processes")
                 wholeCatalog=catalog
                 for i in range(1, size):
                     catalogPart=comm.recv(source = i, tag = 11)
@@ -925,7 +927,7 @@ if __name__ == '__main__':
         # Makes a global .db file (might be useful) after run complete
         if os.path.exists(outDir+os.path.sep+"redshifts_global.db") == True:
             os.remove(outDir+os.path.sep+"redshifts_global.db")
-        logger.info(">>> Updating global redshifts .db file ...")
+        logger.info("Updating global redshifts .db file")
         conn=sqlite3.connect(outDir+os.path.sep+"redshifts_global.db")
         c=conn.cursor()
         createRedshiftsTable(c)
@@ -955,7 +957,7 @@ if __name__ == '__main__':
             comm.Barrier()
         randomsCatalog=parseClusterCatalog(randomsFileName)
         if rank == 0:
-            logger.info(">>> Random positions test: running on %d random positions ..." % (len(randomsCatalog)))
+            logger.info("Random positions test: running on %d random positions" % (len(randomsCatalog)))
         randomsCatalog=runCatalog(randomsCatalog, randomsDir, randomsDir+os.path.sep+"zCluster_randomPositions.fits")
         if rank == 0 and args.fetchAndCacheOnly == False:
             tab, summary=randoms.analyseRandomPositions(randomsCatalog, len(randomsCatalog), catalogResults = catalog,
@@ -965,8 +967,8 @@ if __name__ == '__main__':
             tab.write(randomsDir+os.path.sep+"optSNRThresholds.fits", overwrite = True)
             with open(randomsDir+os.path.sep+"optSNRThresholds.txt", "w") as outFile:
                 outFile.write(summary+"\n")
-            logger.info("\n"+summary)
-            logger.info(">>> Written %s and %s" % (randomsDir+os.path.sep+"optSNRThresholds.txt",
+            logger.info(summary)
+            logger.info("Written %s and %s" % (randomsDir+os.path.sep+"optSNRThresholds.txt",
                                             randomsDir+os.path.sep+"optSNRThresholds.fits"))
     
         
