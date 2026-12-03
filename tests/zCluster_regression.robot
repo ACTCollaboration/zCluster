@@ -3,6 +3,8 @@ Documentation       Regression tests: run zCluster on a single cluster from 400S
 ...                 or cluster 1 for RubinDP2, as that is the only one in the DP2 footprint) for each
 ...                 supported database and compare against stored reference results. The DECaLS tests use the
 ...                 DECaLSDR10_learned_N20 template set (-T); the others use the default (EAZY_v1.0+CWW).
+...                 The runs use --filter delta --write-delta, as the reference results were made with the
+...                 delta > 3 sigma filter that was the default in zCluster v0.5.x and earlier.
 ...
 ...                 Run from the repository root with:
 ...                 robot --outputdir tests/results tests/zCluster_regression.robot
@@ -54,6 +56,7 @@ Cluster Redshift Should Match Reference
     [Arguments]    ${database}    ${cluster}    ${template_set}=EAZY_v1.0+CWW
     ${fits}=    Run zCluster    ${CATALOG}    ${database}    ${cluster}
     ...    ${OUTPUT DIR}/runs/${database}    ${CACHE_DIR}/${database}    1800    -T    ${template_set}
+    ...    --filter    delta    --write-delta
     ${result}=    Get Cluster Result    ${fits}    ${cluster}
     ${z_spec}=    Get Catalog Redshift    ${CATALOG}    ${cluster}
     Photo z Should Be Close To    ${result}    ${z_spec}    ${MAX_DZ_OVER_1PZ}

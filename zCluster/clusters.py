@@ -535,9 +535,10 @@ def makeWeightedNz(RADeg, decDeg, catalog, zPriorMax, weightsType, minDistanceMp
 #-------------------------------------------------------------------------------------------------------------
 def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weightsType, maxRMpc, 
                             zMethod, maskMap = None, maskWCS = None, sanityCheckRadiusArcmin = 1.0, 
-                            bckCatalog = [], bckAreaDeg2 = None, filterDeltaValues = True,
+                            bckCatalog = [], bckAreaDeg2 = None, filterMethod = None, minOptSNR = 3.0,
                             minBackgroundAreaMpc2 = 11.0, catalogArrays = None, bckCatalogArrays = None,
-                            minAltProminence = 0.1, weightsRadiusMpc = 1.0, curves = None, SNRWindow = 0.05):
+                            minAltProminence = 0.1, weightsRadiusMpc = 1.0, curves = None, SNRWindow = 0.05,
+                            filterDeltaValues = None):
     """This does the actual work of estimating cluster photo-z from catalog.
     
     Assumes each object has keys 'pz' (p(z), probability distribution), 'pz_z' (corresponding redshifts at 
@@ -566,8 +567,21 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
     for zMethod = 'odds', or the weighted p(z) for zMethod = 'max') that is clearly separate from the peak
     at z. See :func:`findAltPeak` for the details (minAltProminence sets how separate it must be). The
     second best solution has to pass the same checks as z (within the z prior range, valid background,
-    and delta > 3 sigma if filterDeltaValues is True). If there isn't one, 'zAlt', 'deltaAlt' and
-    'errDeltaAlt' are None.
+    and the filter set by filterMethod). If there isn't one, 'zAlt', 'deltaAlt', 'errDeltaAlt',
+    'NExcessAlt' and 'optSNRAlt' are None.
+
+    filterMethod sets which peaks in the curve used to choose z are allowed:
+
+        - None (default): any peak - z is simply the highest peak (within the z prior range).
+        - 'delta': only where delta/errDelta > 3 (the behaviour of zCluster v0.5.x and earlier - use this
+          to reproduce previous results).
+        - 'optSNR': only where optSNR > minOptSNR.
+
+    On random positions and ACT DR6 clusters in Rubin DP2, choosing z with no filter and then cutting on
+    optSNR at z worked best: the 'delta' filter made little difference, and the 'optSNR' filter made things
+    worse (searching over z for a peak that passes lets noise at random positions reach high optSNR).
+    filterDeltaValues is deprecated: True is the same as filterMethod = 'delta', and False the same as
+    filterMethod = None.
 
     'NExcess' and 'optSNR' measure the galaxy excess at z in a way that, unlike delta, works as a detection
     significance: see :func:`windowedExcess`. NExcess is the number of galaxies in the cluster region
@@ -597,6 +611,13 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
         - 'NExcess', 'errNExcess', 'optSNR': see :func:`windowedExcess` (NaN where 'validDelta' is False)
             
     """
+
+    if filterDeltaValues is not None:
+        filterMethod='delta' if filterDeltaValues == True else None
+    if filterMethod not in [None, 'none', 'delta', 'optSNR']:
+        raise Exception("filterMethod must be None, 'delta' or 'optSNR' (got %s)" % (filterMethod))
+    if filterMethod == 'none':
+        filterMethod=None
 
     if catalogArrays is None:
         catalogArrays=getCatalogArrays(catalog)
@@ -717,17 +738,26 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
         elif zMethod == 'max':
             pzToCheck=pzWeightedMean
         pzToCheck=applyUniformPrior(pzToCheck, zArray, zPriorMax = zPriorMax, zPriorMin = zPriorMin) 
-        # Significance (delta/errDelta > 3) is only calculated where errDelta > 0. errDelta rounds to 0 when
-        # every bootstrap sample gives the same delta - in practice, when the expected number of cluster
-        # galaxies nc is ~0 (so delta ~ -1). As before (where delta/errDelta was +inf, nan or -inf), such
-        # bins count as significant only if delta > 0.
-        significant=np.greater(delta, 0)
-        hasErr=np.greater(errDelta, 0)
-        significant[hasErr]=np.greater(delta[hasErr]/errDelta[hasErr], 3)
+        # Which redshifts (on the valid part of the grid) pass the filter
+        if filterMethod == 'delta':
+            # Significance (delta/errDelta > 3) is only calculated where errDelta > 0. errDelta rounds to 0
+            # when every bootstrap sample gives the same delta - in practice, when the expected number of
+            # cluster galaxies nc is ~0 (so delta ~ -1). As before (where delta/errDelta was +inf, nan or
+            # -inf), such bins count as significant only if delta > 0.
+            significant=np.greater(delta, 0)
+            hasErr=np.greater(errDelta, 0)
+            significant[hasErr]=np.greater(delta[hasErr]/errDelta[hasErr], 3)
+        elif filterMethod == 'optSNR':
+            significant=np.greater(np.nan_to_num(optSNR[validMask], nan = -np.inf), minOptSNR)
+        else:
+            significant=np.ones(validMask.sum(), dtype = bool)
 
-        # Optionally filter zOdds according to whether delta is > 3 sigma
-        if filterDeltaValues == True:
+        # Optionally filter zOdds (or the weighted p(z))
+        if filterMethod is not None:
             pzToCheck_validDelta=significant*pzToCheck[validMask]
+            if pzToCheck_validDelta.max() <= 0:
+                print("... no redshift passes the %s filter ..." % (filterMethod))
+                return None
             zIndex=np.argmax(pzToCheck_validDelta)
             z=zDelta[zIndex]
             delta_at_z=delta[zIndex]
@@ -740,10 +770,7 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
         # Second best solution - must pass the same checks as z
         validIndices=np.where(validMask)[0]
         allowed=np.zeros(len(zArray), dtype = bool)
-        if filterDeltaValues == True:
-            allowed[validIndices]=significant
-        else:
-            allowed[validIndices]=True
+        allowed[validIndices]=significant
         allowed=np.logical_and(allowed, pzToCheck > 0)  # pzToCheck is zero outside the z prior range
         altIndex=findAltPeak(pzToCheck, np.where(zArray == z)[0][0], allowed, minProminence = minAltProminence)
         if altIndex is not None:
@@ -751,8 +778,10 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
             zAlt=zArray[altIndex]
             delta_at_zAlt=delta[deltaIndex]
             errDelta_at_zAlt=errDelta[deltaIndex]
+            NExcess_at_zAlt=NExcess[altIndex]
+            optSNR_at_zAlt=optSNR[altIndex]
         else:
-            zAlt, delta_at_zAlt, errDelta_at_zAlt=None, None, None
+            zAlt, delta_at_zAlt, errDelta_at_zAlt, NExcess_at_zAlt, optSNR_at_zAlt=None, None, None, None, None
             
     else:
         print("... background area too small - skipping ...")
@@ -762,6 +791,7 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
     return {'z': z, 'pz': pzWeightedMean, 'zOdds': zOdds, 'pz_z': zArray, 'delta': delta_at_z, 'errDelta': errDelta_at_z,
             'NExcess': NExcess[zIndex], 'optSNR': optSNR[zIndex],
             'zAlt': zAlt, 'deltaAlt': delta_at_zAlt, 'errDeltaAlt': errDelta_at_zAlt,
+            'NExcessAlt': NExcess_at_zAlt, 'optSNRAlt': optSNR_at_zAlt,
             'areaMask': areaMask, 'wcs': wcs}
 
 #-------------------------------------------------------------------------------------------------------------

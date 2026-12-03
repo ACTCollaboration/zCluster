@@ -141,17 +141,22 @@ def writeCatalog(catalog, outFileName, keysToWrite, keyFormats, constraintsList,
     outFile.close()    
 
 #-------------------------------------------------------------------------------------------------------------
-def writeRedshiftsCatalog(catalog, outFileName):
-    """Writes a .fits table with cluster photo-zs in it
+def writeRedshiftsCatalog(catalog, outFileName, writeDelta = False):
+    """Writes a .fits table with cluster photo-zs in it. The delta columns (delta, errDelta, deltaAlt,
+    errDeltaAlt) are only included if writeDelta is True (optSNR is the recommended reliability statistic).
     
     """
     
     tab=atpy.Table()
-    keys=['name', 'RADeg', 'decDeg', 'origRADeg', 'origDecDeg', 'offsetArcmin', 'offsetMpc', 'z', 'delta', 'errDelta', 'CS', 'A',
-          'NExcess', 'optSNR', 'zAlt', 'deltaAlt', 'errDeltaAlt']
+    deltaKeys=['delta', 'errDelta', 'deltaAlt', 'errDeltaAlt']
+    newKeys=['NExcess', 'optSNR', 'zAlt', 'NExcessAlt', 'optSNRAlt', 'deltaAlt', 'errDeltaAlt']
+    keys=['name', 'RADeg', 'decDeg', 'origRADeg', 'origDecDeg', 'offsetArcmin', 'offsetMpc', 'z', 'optSNR', 'NExcess',
+          'delta', 'errDelta', 'CS', 'A', 'zAlt', 'optSNRAlt', 'NExcessAlt', 'deltaAlt', 'errDeltaAlt']
     for key in keys:
+        if key in deltaKeys and writeDelta == False:
+            continue
         # Catalogs from older code (or the null test) may not have the newer columns
-        if key in ['NExcess', 'optSNR', 'zAlt', 'deltaAlt', 'errDeltaAlt'] and not all(key in obj for obj in catalog):
+        if key in newKeys and not all(key in obj for obj in catalog):
             continue
         arr=[]
         for obj in catalog:

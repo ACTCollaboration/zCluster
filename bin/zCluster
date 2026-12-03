@@ -94,18 +94,53 @@ def parseClusterCatalog(fileName):
     return catalog
 
 #-------------------------------------------------------------------------------------------------------------
-def addNewColumns(cursor):
-    """Adds columns added since zCluster v0.5 (the second best redshift solution - zAlt, deltaAlt,
-    errDeltaAlt - and NExcess, optSNR) to an existing redshifts table, if it was made before these were added
-    (so that interrupted runs can still be resumed).
-    
+# Columns of the redshifts table in the .db files, and of the per-object results
+DB_COLUMNS=[('name', 'text'), ('RADeg', 'real'), ('decDeg', 'real'), ('origRADeg', 'real'), ('origDecDeg', 'real'),
+            ('offsetArcmin', 'real'), ('offsetMpc', 'real'), ('z', 'real'), ('delta', 'real'), ('errDelta', 'real'),
+            ('CS', 'real'), ('A', 'real'), ('zAlt', 'real'), ('deltaAlt', 'real'), ('errDeltaAlt', 'real'),
+            ('NExcess', 'real'), ('optSNR', 'real'), ('NExcessAlt', 'real'), ('optSNRAlt', 'real')]
+# Values for objects with no result - also used for columns that are NULL in tables made by older versions
+NO_RESULT_VALUES={'offsetArcmin': 0, 'offsetMpc': 0, 'z': -99, 'delta': 0, 'errDelta': 0, 'CS': -99, 'A': -99,
+                  'zAlt': -99, 'deltaAlt': 0, 'errDeltaAlt': 0, 'NExcess': 0, 'optSNR': 0, 'NExcessAlt': 0,
+                  'optSNRAlt': 0}
+
+def createRedshiftsTable(cursor):
+    """Creates the redshifts table, or adds any columns that are missing from an existing table made by an
+    older version (so that interrupted runs can still be resumed).
+
     """
-    
+    cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='redshifts'")
+    if len(cursor.fetchall()) == 0:
+        cursor.execute("CREATE TABLE redshifts (%s)" % (", ".join("%s %s" % (col, kind) for col, kind in DB_COLUMNS)))
+    else:
+        cursor.execute("PRAGMA table_info(redshifts)")
+        columns=[row[1] for row in cursor.fetchall()]
+        for col, kind in DB_COLUMNS:
+            if col not in columns:
+                cursor.execute("ALTER TABLE redshifts ADD COLUMN %s %s" % (col, kind))
+
+def insertResult(cursor, obj):
+    """Inserts the result for obj into the redshifts table."""
+    cols=[col for col, kind in DB_COLUMNS]
+    cursor.execute("INSERT INTO redshifts (%s) VALUES (%s)" % (", ".join(cols), ", ".join(["?"]*len(cols))),
+                   [obj[col] for col in cols])
+
+def readResult(cursor, obj):
+    """Fills in obj from its row in the redshifts table (NULL values - from older versions - get the
+    no-result values).
+
+    """
+    # The table may be from an older version, without some columns (the global .db is never upgraded)
     cursor.execute("PRAGMA table_info(redshifts)")
-    columns=[row[1] for row in cursor.fetchall()]
-    for col in ['zAlt', 'deltaAlt', 'errDeltaAlt', 'NExcess', 'optSNR']:
-        if col not in columns:
-            cursor.execute("ALTER TABLE redshifts ADD COLUMN %s real" % (col))
+    existing=[row[1] for row in cursor.fetchall()]
+    cols=[col for col, kind in DB_COLUMNS if col != 'name' and col in existing]
+    cursor.execute("SELECT %s FROM redshifts WHERE name = ?" % (", ".join(cols)), (obj['name'],))
+    match=cursor.fetchone()
+    for col, value in zip(cols, match):
+        obj[col]=value if value is not None else NO_RESULT_VALUES[col]
+    for col, kind in DB_COLUMNS:
+        if col != 'name' and col not in existing:
+            obj[col]=NO_RESULT_VALUES[col]
 
 #-------------------------------------------------------------------------------------------------------------
 def writePlot(objName, result, zPriorMax, plotsDir):
@@ -167,7 +202,7 @@ def writePlot(objName, result, zPriorMax, plotsDir):
 
 #-------------------------------------------------------------------------------------------------------------
 def writeDeltaCurvesFile(fileName, curves, RADeg, decDeg, result, weightsType, maxRMpc, zMethod,
-                         filterDeltaValues):
+                         filterMethod):
     """Writes the curves filled in by clusters.estimateClusterRedshift (delta(z), errDelta(z), p(z), etc. - see
     its docstring) to a .npz file, together with the position, the result, and the settings used. Load with
     numpy.load(fileName). If no redshift was found, z is -99 (and delta, errDelta are NaN).
@@ -184,7 +219,7 @@ def writeDeltaCurvesFile(fileName, curves, RADeg, decDeg, result, weightsType, m
     out['weightsType']=weightsType
     out['maxRMpc']=maxRMpc
     out['zMethod']=zMethod
-    out['filterDeltaValues']=filterDeltaValues
+    out['filterMethod']=str(filterMethod)
     np.savez_compressed(fileName, **out)
 
 #------------------------------------------------------------------------------------------------------------
@@ -192,8 +227,8 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                  zPriorMax, weightsType, maxRMpc, zMethod, bckCatalogFileName, bckAreaDeg2,\
                  maskPath = None, writeGalaxyCatalogs = False, writeDensityMaps = False, writePlots = False,\
                  rank = 0, zDebias = None, fitZPOffsets = False, maxIter = 5, minBackgroundAreaMpc2 = 11,\
-                 fetchAndCacheOnly = False, estimateDensityMapParams = False, filterDeltaValues = True,
-                 writeDeltaCurves = False):
+                 fetchAndCacheOnly = False, estimateDensityMapParams = False, filterMethod = None,
+                 minOptSNR = 3.0, writeDeltaCurves = False):
     """Runs zCluster algorithm on each object in catalog.
     
     """
@@ -204,14 +239,7 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
     # Each rank has it's own database to write into, and they all share a global database for reading
     conn=sqlite3.connect(outDir+os.path.sep+"redshifts_rank%d.db" % (rank))
     c=conn.cursor()
-    c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='redshifts'")
-    matches=c.fetchall()
-    if len(matches) == 0:
-        c.execute("""CREATE TABLE redshifts (name text, RADeg real, decDeg real, origRADeg real, origDecDeg real, 
-                  offsetArcmin real, offsetMpc real, z real, delta real, errDelta real, CS real, A real,
-                  zAlt real, deltaAlt real, errDeltaAlt real, NExcess real, optSNR real)""")
-    else:
-        addNewColumns(c)
+    createRedshiftsTable(c)
     
     # The global database for checking if we've already measured a redshift - read only
     if os.path.exists(outDir+os.path.sep+"redshifts_global.db") == True:
@@ -265,17 +293,7 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
             obj['origRADeg']=obj['RADeg']
             obj['origDecDeg']=obj['decDeg']
             obj['offsetArcmin']=0
-            obj['offsetMpc']=0
-            obj['z']=-99
-            obj['delta']=0
-            obj['errDelta']=0
-            obj['zAlt']=-99
-            obj['deltaAlt']=0
-            obj['errDeltaAlt']=0
-            obj['NExcess']=0
-            obj['optSNR']=0
-            obj['CS']=-99
-            obj['A']=-99
+            obj.update(NO_RESULT_VALUES)
             if len(galaxyCatalog) == 0:
                 print("... no galaxies in the retrieved catalog")
                 continue
@@ -300,7 +318,8 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                                                                   maskMap = maskMap, maskWCS = maskWCS,
                                                                   bckCatalog = bckCatalog, bckAreaDeg2 = bckAreaDeg2,
                                                                   minBackgroundAreaMpc2 = minBackgroundAreaMpc2,
-                                                                  filterDeltaValues = filterDeltaValues,
+                                                                  filterMethod = filterMethod,
+                                                                  minOptSNR = minOptSNR,
                                                                   catalogArrays = catalogArrays,
                                                                   bckCatalogArrays = bckCatalogArrays,
                                                                   curves = curves)
@@ -329,7 +348,7 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                 if writeDeltaCurves == True:
                     writeDeltaCurvesFile(objOutDir+os.path.sep+"deltaCurves_%s.npz" % (obj['name'].replace(" ", "_")),
                                          curves, RADeg, decDeg, result, weightsType, maxRMpc, zMethod,
-                                         filterDeltaValues)
+                                         filterMethod)
 
                 # We're now updating object coords in-place to whatever we think the peak is
                 # NOTE: On-the-fly z-debias gets applied here now, if active
@@ -355,12 +374,15 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                             obj['zAlt']=obj['zAlt']+zDebias*(1+obj['zAlt'])
                         obj['deltaAlt']=result['deltaAlt']
                         obj['errDeltaAlt']=result['errDeltaAlt']
-                    print("... %s: z = %.2f; delta = %.1f; errDelta = %.1f; NExcess = %.1f; optSNR = %.1f; offsetArcmin = %.1f; offsetMpc = %.1f; CS = %.1f; A = %.1f ..." 
-                          % (obj['name'], obj['z'], obj['delta'], obj['errDelta'], obj['NExcess'], obj['optSNR'],
+                        obj['NExcessAlt']=result['NExcessAlt']
+                        obj['optSNRAlt']=result['optSNRAlt']
+                    print("... %s: z = %.2f; optSNR = %.1f; NExcess = %.1f; delta = %.1f; errDelta = %.1f; offsetArcmin = %.1f; offsetMpc = %.1f; CS = %.1f; A = %.1f ..." 
+                          % (obj['name'], obj['z'], obj['optSNR'], obj['NExcess'], obj['delta'], obj['errDelta'],
                              obj['offsetArcmin'], obj['offsetMpc'], obj['CS'], obj['A']))
                     if obj['zAlt'] > 0:
-                        print("... %s: zAlt = %.2f; deltaAlt = %.1f; errDeltaAlt = %.1f ..."
-                              % (obj['name'], obj['zAlt'], obj['deltaAlt'], obj['errDeltaAlt']))
+                        print("... %s: zAlt = %.2f; optSNRAlt = %.1f; NExcessAlt = %.1f; deltaAlt = %.1f; errDeltaAlt = %.1f ..."
+                              % (obj['name'], obj['zAlt'], obj['optSNRAlt'], obj['NExcessAlt'], obj['deltaAlt'],
+                                 obj['errDeltaAlt']))
                     if writeDensityMaps == True:
                         astImages.saveFITS(objOutDir+os.path.sep+"densityMap_%s.fits" % (obj['name'].replace(" ", "_")), 
                                            dMapDict['map'], dMapDict['wcs']) 
@@ -423,12 +445,7 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
 
 
             # Insert a row of data
-            c.execute("INSERT INTO redshifts (name, RADeg, decDeg, origRADeg, origDecDeg, offsetArcmin, offsetMpc,\
-                       z, delta, errDelta, CS, A, zAlt, deltaAlt, errDeltaAlt, NExcess, optSNR)\
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                      (obj['name'], obj['RADeg'], obj['decDeg'], obj['origRADeg'], obj['origDecDeg'], 
-                       obj['offsetArcmin'], obj['offsetMpc'], obj['z'], obj['delta'], obj['errDelta'], obj['CS'], obj['A'],
-                       obj['zAlt'], obj['deltaAlt'], obj['errDeltaAlt'], obj['NExcess'], obj['optSNR']))
+            insertResult(c, obj)
             conn.commit() # May want to think about how often we do this...
             
         else:
@@ -439,30 +456,7 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                 thisCursor=c
             if len(globalMatches) > 0:
                 thisCursor=cGlobal
-            thisCursor.execute("""SELECT z, delta, errDelta, RADeg, decDeg, origRADeg, origDecDeg, offsetArcmin, 
-                                offsetMpc, CS, A, zAlt, deltaAlt, errDeltaAlt, NExcess, optSNR FROM redshifts
-                                WHERE name = ?""",
-                               (obj['name'],))
-            match=thisCursor.fetchone()
-            obj['z']=match[0]
-            obj['delta']=match[1]
-            obj['errDelta']=match[2]
-            obj['RADeg']=match[3]
-            obj['decDeg']=match[4]
-            obj['origRADeg']=match[5]
-            obj['origDecDeg']=match[6]
-            obj['offsetArcmin']=match[7]
-            obj['offsetMpc']=match[8]
-            obj['CS']=match[9]
-            obj['A']=match[10]
-            # NULL for rows written before the second best solution was added
-            obj['zAlt']=match[11] if match[11] is not None else -99
-            obj['deltaAlt']=match[12] if match[12] is not None else 0
-            obj['errDeltaAlt']=match[13] if match[13] is not None else 0
-            # NULL for rows written before NExcess and optSNR were added
-            obj['NExcess']=match[14] if match[14] is not None else 0
-            obj['optSNR']=match[15] if match[15] is not None else 0
- 
+            readResult(thisCursor, obj)
     return catalog
 
 #-------------------------------------------------------------------------------------------------------------
@@ -571,12 +565,20 @@ def makeParser():
                         help="The minimum area of the background region in square Mpc. Candidate redshifts that have\
                         less than this minimum background area will be filtered out of the output catalog (default: 11,\
                         which corresponds to 50%% of the background area for the standard 3-4 Mpc annulus used).")
-    parser.add_argument("--no-delta-filter", dest="filterDeltaValues", action="store_false", default = True,
-                        help="Do not require delta to be > 3 sigma at the chosen redshift. By default, the\
-                        redshift is the highest odds peak where delta > 3 sigma, and objects with no such peak\
-                        are left out of the output catalog. With this option, every object gets a redshift (the\
-                        highest odds peak) and its delta, whatever the significance - e.g., for measuring the\
-                        distribution of delta at random positions.")
+    parser.add_argument("--filter", dest="filterMethod", choices = ["none", "delta", "optSNR"], default = "none",
+                        help="Which peaks in the odds (or p(z)) curve may be chosen as the cluster redshift.\
+                        'none' (default): the highest peak in the z prior range. 'delta': only peaks where\
+                        delta/errDelta > 3 (the default in zCluster v0.5.x and earlier - use with --write-delta to\
+                        reproduce previous results). 'optSNR': only peaks where optSNR > --min-optSNR. Objects\
+                        with no allowed peak are left out of the output catalog. Note that on random positions\
+                        and ACT DR6 clusters in Rubin DP2, 'none' followed by a cut on optSNR worked best.")
+    parser.add_argument("--min-optSNR", dest="minOptSNR", type = float, default = 3.0,
+                        help="Minimum optSNR for --filter optSNR (default: 3).")
+    parser.add_argument("--write-delta", dest="writeDelta", action="store_true", default = False,
+                        help="Include the delta, errDelta, deltaAlt and errDeltaAlt columns in the output catalog\
+                        (they are always stored in the .db files). optSNR is the recommended statistic for\
+                        judging whether there is a real cluster at the reported redshift; delta is kept for\
+                        comparison with previous work.")
     parser.add_argument("--write-delta-curves", dest="writeDeltaCurves", action="store_true", default = False,
                         help="Write delta(z), errDelta(z), p(z), and the cluster and background galaxy counts\
                         behind them, for each object to <output dir>/<name>/deltaCurves_<name>.npz (load with\
@@ -791,7 +793,8 @@ if __name__ == '__main__':
                          maxIter = maxIter, minBackgroundAreaMpc2 = args.minBackgroundAreaMpc2,
                          fetchAndCacheOnly = args.fetchAndCacheOnly,
                          estimateDensityMapParams = args.estimateDensityMapParams,
-                         filterDeltaValues = args.filterDeltaValues,
+                         filterMethod = None if args.filterMethod == 'none' else args.filterMethod,
+                         minOptSNR = args.minOptSNR,
                          writeDeltaCurves = args.writeDeltaCurves)
     
     # If running under MPI, gather everything back together
@@ -813,25 +816,15 @@ if __name__ == '__main__':
     print(">>> Updating global redshifts .db file ...")
     conn=sqlite3.connect(outDir+os.path.sep+"redshifts_global.db")
     c=conn.cursor()
-    c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='redshifts'")
-    matches=c.fetchall()
-    if len(matches) == 0:
-        c.execute("""CREATE TABLE redshifts (name text, RADeg real, decDeg real, origRADeg real, origDecDeg real,
-                  offsetArcmin real, offsetMpc real, z real, delta real, errDelta real, CS real, A real,
-                  zAlt real, deltaAlt real, errDeltaAlt real, NExcess real, optSNR real)""")
+    createRedshiftsTable(c)
     for obj in catalog:
         try:
-            c.execute("INSERT INTO redshifts (name, RADeg, decDeg, origRADeg, origDecDeg,\
-                       offsetArcmin, offsetMpc, z, delta, errDelta, CS, A, zAlt, deltaAlt, errDeltaAlt, NExcess,\
-                       optSNR) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                      (obj['name'], obj['RADeg'], obj['decDeg'], obj['origRADeg'], obj['origDecDeg'], obj['offsetArcmin'],
-                       obj['offsetMpc'], obj['z'], obj['delta'], obj['errDelta'], obj['CS'], obj['A'],
-                       obj['zAlt'], obj['deltaAlt'], obj['errDeltaAlt'], obj['NExcess'], obj['optSNR']))
+            insertResult(c, obj)
         except:
             raise Exception("Failed to insert %s (keys: %s)" % (obj['name'], obj.keys()))
     conn.commit()
     conn.close()
     
-    catalogs.writeRedshiftsCatalog(catalog, outFileName)
+    catalogs.writeRedshiftsCatalog(catalog, outFileName, writeDelta = args.writeDelta)
     
         
