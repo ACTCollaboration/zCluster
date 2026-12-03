@@ -531,8 +531,13 @@ def makeParser():
     parser.add_argument("-R", "--max-radius-Mpc", dest="maxRMpc", help="Maximum radius in Mpc within\
                         which to calculate delta statistic for each cluster (default: 0.5).", 
                         default = 0.5)
-    parser.add_argument("-m", "--mask", dest="mask", help="Path to mask image (FITS format with WCS)\
-                        that defines valid survey area.", default = None)
+    parser.add_argument("-m", "--mask", dest="mask", help="Path to a mask image (FITS format with WCS, image\
+                        in the primary HDU; non-zero pixels are valid survey area), used instead of the area\
+                        estimated from the galaxy catalog when working out the area of the background region\
+                        around each object (this affects delta and optSNR). Meant for small masks, e.g., for\
+                        user-supplied photometric catalogs (the whole mask is held in memory, with several\
+                        full-size work arrays). Not used by --random-positions-test (see\
+                        --random-positions-footprint).", default = None)
     parser.add_argument("-a", "--algorithm", dest="algorithm", help="Algorithm to use for the maximum likelihood\
                         redshift. Options are 'max' or 'odds' (default: odds).", 
                         default = 'odds')
@@ -632,8 +637,10 @@ def makeParser():
                         for login to e.g., ESO Portal (this option is only currently used for the KIDSDR3\
                         database option).")
     parser.add_argument("--random-positions-test", dest="numRandomPositions", type = int, default = None,
+                        metavar = "N",
                         help="After running on the catalog, also run on this many random positions within the\
-                        survey footprint (given with --footprint), with the same settings, and report the optSNR\
+                        survey footprint (given with --random-positions-footprint), with the same settings, and\
+                        report the optSNR\
                         thresholds above which 0.1, 0.5, 1, 2, 5, and 10%% of random positions are found (i.e.,\
                         the chance detection rate for each threshold), and how many catalog objects pass each of\
                         them. Output goes in <output dir>/randomPositions/. Objects already measured (in the\
@@ -641,10 +648,13 @@ def makeParser():
                         skipped over quickly if it has already been run. Note that a threshold set by only a\
                         few random positions is noisy (e.g., 0.1%% of 2000 random positions is 2), so use\
                         more random positions for the lowest rates.")
-    parser.add_argument("--footprint", dest="footprintFileNames", nargs = "+", default = None,
-                        help="Survey footprint file(s) for --random-positions-test: FITS images with a WCS (pixels\
-                        with non-zero values are inside the footprint) and/or MOC FITS files (needs the mocpy\
-                        package). If more than one file is given, the footprint is their union.")
+    parser.add_argument("--random-positions-footprint", dest="footprintFileNames", nargs = "+", default = None,
+                        metavar = "FILE",
+                        help="Survey footprint file(s) within which random positions are drawn for\
+                        --random-positions-test (only used for that): FITS images with a WCS (pixels with\
+                        non-zero values are inside the footprint; compressed images are fine) and/or MOC FITS\
+                        files (needs the mocpy package). If more than one file is given, the footprint is their\
+                        union.")
     parser.add_argument("--random-exclusion-arcmin", dest="randomExclusionArcmin", type = float, default = 5.0,
                         help="For --random-positions-test: random positions within this distance of any object\
                         in the catalog are not used (default: 5).")
@@ -704,7 +714,7 @@ if __name__ == '__main__':
 
     if args.numRandomPositions is not None:
         if args.footprintFileNames is None:
-            raise Exception("--random-positions-test needs the survey footprint, given with --footprint")
+            raise Exception("--random-positions-test needs the survey footprint, given with --random-positions-footprint")
         if args.name is not None:
             raise Exception("--random-positions-test can't be used together with -n")
         if args.numRandomPositions < 1:
