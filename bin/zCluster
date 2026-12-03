@@ -339,8 +339,10 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
             obj['origDecDeg']=obj['decDeg']
             obj['offsetArcmin']=0
             obj.update(NO_RESULT_VALUES)
-            if len(galaxyCatalog) == 0:
-                logger.info("no galaxies in the retrieved catalog - skipping")
+            # Retrievers return None if the query failed (they log a warning), or there are no galaxies. Skipped
+            # objects aren't recorded in the .db file, so they will be tried again if zCluster is rerun.
+            if galaxyCatalog is None or len(galaxyCatalog) == 0:
+                logger.info("no galaxy catalog retrieved (no galaxies, or the query failed) - skipping")
                 continue
             if galaxyCatalog is not None:
                 

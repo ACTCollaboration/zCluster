@@ -1246,9 +1246,9 @@ def DL_DECaLSDR10Retriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR = None,
                                  RA BETWEEN %.6f AND %.6f AND DEC BETWEEN %.6f and %.6f' % (RAMin, RAMax, decMin, decMax),
                             fmt = 'table')
             result.write(outFileName, overwrite = True)
-        except:
+        except Exception as e:
             result=None
-            logger.warning("WARNING: datalab query failed to get %s" % (outFileName))
+            logger.warning("WARNING: datalab query failed to get %s: %s: %s" % (outFileName, type(e).__name__, e))
     else:
         if 'fetchAndCacheOnly' in optionsDict.keys() and optionsDict['fetchAndCacheOnly'] == True:
             logger.info("already retrieved: %s" % (outFileName))
@@ -1296,9 +1296,9 @@ def DL_DECaLSDR11Retriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR = None,
                                  RA BETWEEN %.6f AND %.6f AND DEC BETWEEN %.6f and %.6f' % (RAMin, RAMax, decMin, decMax),
                             fmt = 'table')
             result.write(outFileName, overwrite = True)
-        except:
+        except Exception as e:
             result=None
-            logger.warning("WARNING: datalab query failed to get %s" % (outFileName))
+            logger.warning("WARNING: datalab query failed to get %s: %s: %s" % (outFileName, type(e).__name__, e))
     else:
         if 'fetchAndCacheOnly' in optionsDict.keys() and optionsDict['fetchAndCacheOnly'] == True:
             logger.info("already retrieved: %s" % (outFileName))
@@ -1353,8 +1353,8 @@ def DL_DECaLSDR10RetrieverPhotoZ(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR =
         try:
             logger.info("querying ls_dr10.tractor table")
             qc.query(sql=queryTractor, fmt='csv', out='mydb://temptablezfetch', drop=True)
-        except:
-            logger.warning("WARNING: datalab query failed to get %s" % (outFileName))
+        except Exception as e:
+            logger.warning("WARNING: datalab query failed to get %s: %s: %s" % (outFileName, type(e).__name__, e))
             return None
 
         queryZMatch = 'select t.*, z.ls_id, z.z_phot_mean, z.z_phot_mean_i, z_phot_median, z_phot_median_i, z.z_phot_std, z.z_phot_std_i, z.z_phot_l68, z.z_phot_l68_i, z.z_phot_l95, z.z_phot_l95_i, z.z_phot_u68, z.z_phot_u68_i, z.z_phot_u95, z.z_phot_u95_i, z.z_spec\
