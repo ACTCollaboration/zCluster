@@ -37,6 +37,11 @@ import astropy.io.fits as pyfits
 import astropy.table as atpy
 import datetime
 import urllib.request
+import logging
+logger=logging.getLogger('zCluster')
+
+# Under MPI, warn in the log if a process spends longer than this on one object (it may be stuck)
+STUCK_WARNING_MIN=30
 #import multiprocessing as mp
 plt.matplotlib.interactive(False)
 
@@ -89,9 +94,9 @@ def makeRandomPositionsFile(fileName, args, catalogFileName):
                             " use a different output label (-o), to make new random positions"
                             % (fileName, ", ".join("%s: %s, now %s" % (key, tab.meta.get(key), settings[key])
                                                    for key in different)))
-        print(">>> Random positions test: using random positions from %s" % (fileName))
+        logger.info(">>> Random positions test: using random positions from %s" % (fileName))
         return
-    print(">>> Random positions test: making %d random positions within footprint %s ..."
+    logger.info(">>> Random positions test: making %d random positions within footprint %s ..."
           % (args.numRandomPositions, " + ".join(args.footprintFileNames)))
     footprint=randoms.Footprint(args.footprintFileNames)
     catalog=parseClusterCatalog(catalogFileName)
@@ -104,7 +109,7 @@ def makeRandomPositionsFile(fileName, args, catalogFileName):
     tab.meta['AREA']=areas['footprintAreaDeg2']
     tab.meta['USEDAREA']=areas['usedAreaDeg2']
     tab.write(fileName, overwrite = True)
-    print("... footprint area %.1f deg2 (%.1f deg2 after the Galactic latitude and exclusion cuts) ..."
+    logger.info("... footprint area %.1f deg2 (%.1f deg2 after the Galactic latitude and exclusion cuts) ..."
           % (areas['footprintAreaDeg2'], areas['usedAreaDeg2']))
 
 #-------------------------------------------------------------------------------------------------------------
@@ -304,10 +309,12 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
         bckCatalog=[]
         bckCatalogArrays=None
     
+    watchdog=logs.Watchdog(warnAfterMin = STUCK_WARNING_MIN)
     count=0
     for obj in catalog:
         count=count+1
-        print(">>> %s (%d/%d):" % (obj['name'], count, len(catalog)))
+        watchdog.start(obj['name'])
+        logger.info(">>> %s (%d/%d):" % (obj['name'], count, len(catalog)))
         objOutDir=outDir+os.path.sep+obj['name']
         os.makedirs(objOutDir, exist_ok = True)
                             
@@ -332,7 +339,7 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
             obj['offsetArcmin']=0
             obj.update(NO_RESULT_VALUES)
             if len(galaxyCatalog) == 0:
-                print("... no galaxies in the retrieved catalog")
+                logger.info("... no galaxies in the retrieved catalog")
                 continue
             if galaxyCatalog is not None:
                 
@@ -413,11 +420,11 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                         obj['errDeltaAlt']=result['errDeltaAlt']
                         obj['NExcessAlt']=result['NExcessAlt']
                         obj['optSNRAlt']=result['optSNRAlt']
-                    print("... %s: z = %.2f; optSNR = %.1f; NExcess = %.1f; delta = %.1f; errDelta = %.1f; offsetArcmin = %.1f; offsetMpc = %.1f; CS = %.1f; A = %.1f ..." 
+                    logger.info("... %s: z = %.2f; optSNR = %.1f; NExcess = %.1f; delta = %.1f; errDelta = %.1f; offsetArcmin = %.1f; offsetMpc = %.1f; CS = %.1f; A = %.1f ..." 
                           % (obj['name'], obj['z'], obj['optSNR'], obj['NExcess'], obj['delta'], obj['errDelta'],
                              obj['offsetArcmin'], obj['offsetMpc'], obj['CS'], obj['A']))
                     if obj['zAlt'] > 0:
-                        print("... %s: zAlt = %.2f; optSNRAlt = %.1f; NExcessAlt = %.1f; deltaAlt = %.1f; errDeltaAlt = %.1f ..."
+                        logger.info("... %s: zAlt = %.2f; optSNRAlt = %.1f; NExcessAlt = %.1f; deltaAlt = %.1f; errDeltaAlt = %.1f ..."
                               % (obj['name'], obj['zAlt'], obj['optSNRAlt'], obj['NExcessAlt'], obj['deltaAlt'],
                                  obj['errDeltaAlt']))
                     if writeDensityMaps == True:
@@ -474,7 +481,7 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                                                  idKeyToUse = 'id', 
                                                  addInfo = [{'key': 'r', 'fmt': '%.3f'}, {'key': 'zPhot', 'fmt': '%.2f'}]) 
                     except:
-                        print("... couldn't write .reg file (missing key?) ...")
+                        logger.info("... couldn't write .reg file (missing key?) ...")
                         pass
 
                 if writePlots == True:
@@ -486,7 +493,7 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
             conn.commit() # May want to think about how often we do this...
             
         else:
-            print("... already measured photo-z ...")
+            logger.info("... already measured photo-z ...")
             # Prefer the global result, if it exists
             # NOTE: This is dumb if multiple objects have the same name but slightly different coords!
             if len(matches) > 0:
@@ -494,6 +501,7 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
             if len(globalMatches) > 0:
                 thisCursor=cGlobal
             readResult(thisCursor, obj)
+    watchdog.stop()
     return catalog
 
 #-------------------------------------------------------------------------------------------------------------
@@ -506,7 +514,7 @@ def getRoughFootprint(database):
     if database == 'SDSSDR12':
         RAMin, RAMax, decMin, decMax=[130.0, 250.0, 0.0, 60.0]
     else:
-        print("WARNING: no rough footprint defined for database '%s' yet" % (database))
+        logger.warning("WARNING: no rough footprint defined for database '%s' yet" % (database))
         return None
     
     return RAMin, RAMax, decMin, decMax
@@ -739,8 +747,14 @@ if __name__ == '__main__':
         rank=comm.Get_rank()
         if size == 1:
             raise Exception("if you want to use MPI, run with mpirun --np 4 zCluster ...")
+        # An uncaught exception on one process would otherwise leave the others waiting forever (e.g., at the
+        # Barrier before the random positions test, or when gathering results) - so abort them all instead
+        logs.installExceptionHook(comm = comm)
     else:
         rank=0
+        logs.installExceptionHook()
+    # To the terminal only, until the output directory (and log file) is set up below
+    logs.setUpLogging(rank = rank if MPIEnabled == True else None)
 
     if rank == 0:
         if cacheDir is not None:
@@ -816,14 +830,23 @@ if __name__ == '__main__':
             logFileName=outDir+os.path.sep+args.name+os.path.sep+"zCluster.log"
         else:
             logFileName=outDir+os.path.sep+"zCluster.log"
-        logFile=open(logFileName, "w")
+        logFile=open(logFileName, "a")
+        logFile.write("="*80+"\n")
         logFile.write("started: %s\n" % (datetime.datetime.now().isoformat()))
+        logFile.write("zCluster version: %s\n" % (zCluster.__version__))
         for key in list(args.__dict__.keys()): 
             if key not in ['zPriorMin', 'zPriorMax']:
                 logFile.write("%s: %s\n" % (key, str(args.__dict__[key])))
         logFile.write("zPriorMin: %.3f\n" % (zPriorMin))
         logFile.write("zPriorMax: %.3f\n" % (zPriorMax))
         logFile.close()
+    else:
+        logFileName=None
+    # Log to the terminal and the log file - under MPI, all processes write to rank 0's log file
+    if MPIEnabled == True:
+        logFileName=comm.bcast(logFileName, root = 0)
+    logs.setUpLogging(logFileName = logFileName, rank = rank if MPIEnabled == True else None)
+    logs.logProcessInfo(rank = rank if MPIEnabled == True else None)
         
     if cacheDir is not None:
         retrieverOptions['altCacheDir']=cacheDir
@@ -883,7 +906,9 @@ if __name__ == '__main__':
         # If running under MPI, gather everything back together
         # Rank 0 process will continue with plots
         if MPIEnabled == True:
+            logger.info(">>> Finished %d objects" % (len(catalog)))
             if rank == 0:
+                logger.info(">>> Collecting results from the other MPI processes ...")
                 wholeCatalog=catalog
                 for i in range(1, size):
                     catalogPart=comm.recv(source = i, tag = 11)
@@ -900,7 +925,7 @@ if __name__ == '__main__':
         # Makes a global .db file (might be useful) after run complete
         if os.path.exists(outDir+os.path.sep+"redshifts_global.db") == True:
             os.remove(outDir+os.path.sep+"redshifts_global.db")
-        print(">>> Updating global redshifts .db file ...")
+        logger.info(">>> Updating global redshifts .db file ...")
         conn=sqlite3.connect(outDir+os.path.sep+"redshifts_global.db")
         c=conn.cursor()
         createRedshiftsTable(c)
@@ -930,7 +955,7 @@ if __name__ == '__main__':
             comm.Barrier()
         randomsCatalog=parseClusterCatalog(randomsFileName)
         if rank == 0:
-            print(">>> Random positions test: running on %d random positions ..." % (len(randomsCatalog)))
+            logger.info(">>> Random positions test: running on %d random positions ..." % (len(randomsCatalog)))
         randomsCatalog=runCatalog(randomsCatalog, randomsDir, randomsDir+os.path.sep+"zCluster_randomPositions.fits")
         if rank == 0 and args.fetchAndCacheOnly == False:
             tab, summary=randoms.analyseRandomPositions(randomsCatalog, len(randomsCatalog), catalogResults = catalog,
@@ -940,8 +965,8 @@ if __name__ == '__main__':
             tab.write(randomsDir+os.path.sep+"optSNRThresholds.fits", overwrite = True)
             with open(randomsDir+os.path.sep+"optSNRThresholds.txt", "w") as outFile:
                 outFile.write(summary+"\n")
-            print(summary)
-            print(">>> Written %s and %s" % (randomsDir+os.path.sep+"optSNRThresholds.txt",
+            logger.info("\n"+summary)
+            logger.info(">>> Written %s and %s" % (randomsDir+os.path.sep+"optSNRThresholds.txt",
                                             randomsDir+os.path.sep+"optSNRThresholds.fits"))
     
         

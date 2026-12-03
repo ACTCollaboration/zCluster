@@ -19,15 +19,17 @@ import subprocess
 import time
 import zCluster
 import requests
+import logging
+logger=logging.getLogger('zCluster')
 
 try:
     from dl import queryClient as qc
 except:
-    print("WARNING: Failed to import dl module - retrievers that use NOAO Data Lab will not work.")
+    logger.warning("WARNING: Failed to import dl module - retrievers that use NOAO Data Lab will not work.")
 try:
     import pyvo
 except:
-    print("WARNING: Failed to import pyvo module - retrievers that use TAP access (e.g. RubinDP0) will not work.")
+    logger.warning("WARNING: Failed to import pyvo module - retrievers that use TAP access (e.g. RubinDP0) will not work.")
 from astropy.io.votable import parse_single_table
 
 #-------------------------------------------------------------------------------------------------------------
@@ -157,7 +159,7 @@ def getRetriever(database, maxMagError = 0.2):
         makeCacheDir()
         bricksPath=bricksCacheDir+os.path.sep+"survey-bricks.fits.gz"
         if os.path.exists(bricksPath) == False:
-            print("... fetching and caching DECaLS survey-bricks.fits.gz ...")
+            logger.info("... fetching and caching DECaLS survey-bricks.fits.gz ...")
             urllib.request.urlretrieve("https://portal.nersc.gov/cfs/cosmo/data/legacysurvey/%s/survey-bricks.fits.gz" % (DR.lower()), bricksPath)
         # bricksDRPath=bricksCacheDir+os.path.sep+"survey-bricks-%s-south.fits.gz" % (DR.lower())
         # if os.path.exists(bricksDRPath) == False:
@@ -218,7 +220,7 @@ def addWISEPhotometry(RADeg, decDeg, catalog, halfBoxSizeDeg = 36.0/60.):
             tab=atpy.Table().read(outFileName)
             gotFileSuccessfully=True
         except:
-            print("... error reading WISE catalog: retrying download in 1 min ...")
+            logger.info("... error reading WISE catalog: retrying download in 1 min ...")
             ##return None
             #IPython.embed()
             #sys.exit()
@@ -441,7 +443,7 @@ def DESRetriever(RADeg, decDeg, DR = 'DR1', halfBoxSizeDeg = 36.0/60.0, optionsD
         raise Exception("No DES database connection")
 
     if decDeg > 5:
-        print("... outside DES area - skipping ...")
+        logger.info("... outside DES area - skipping ...")
         return None
 
     outFileName=cacheDir+os.path.sep+"DES%s_%.4f_%.4f_%.4f.csv" % (DR, RADeg, decDeg, halfBoxSizeDeg)
@@ -462,7 +464,7 @@ def DESRetriever(RADeg, decDeg, DR = 'DR1', halfBoxSizeDeg = 36.0/60.0, optionsD
 
         # This should restart the connection if it drops
         if connection.ping() == False:
-            print("... DES database connection lost: reconnecting ...")
+            logger.info("... DES database connection lost: reconnecting ...")
             import easyaccess as ea
             connection=ea.connect()
         if connection.ping() == True:
@@ -538,13 +540,13 @@ def KiDSDR4Retriever(RADeg, decDeg, halfBoxSizeDeg = 18.0/60.0, optionsDict = {}
     if RADeg < 60 and decDeg > -37 and decDeg < -25:
         inKIDSRegion=True
     if inKIDSRegion == False:
-        print("... outside KIDS area - skipping ...")
+        logger.info("... outside KIDS area - skipping ...")
         return None
 
     outFileName=cacheDir+os.path.sep+"KiDSDR4_%.4f_%.4f_%.4f.fits" % (RADeg, decDeg, halfBoxSizeDeg)
     if os.path.exists(outFileName) == False or 'refetch' in list(optionsDict.keys()) and optionsDict['refetch'] == True:
         RAMin, RAMax, decMin, decMax=astCoords.calcRADecSearchBox(RADeg, decDeg, halfBoxSizeDeg)
-        print("... downloading catalog %s ..." % (outFileName))
+        logger.info("... downloading catalog %s ..." % (outFileName))
         query="select id, RAJ2000, DECJ2000, MAG_GAAP_u, MAG_GAAP_g, MAG_GAAP_r, MAG_GAAP_i, MAG_GAAP_Z, MAG_GAAP_Y, MAG_GAAP_J, MAG_GAAP_H, MAG_GAAP_Ks, MAGERR_GAAP_u, MAGERR_GAAP_g, MAGERR_GAAP_r, MAGERR_GAAP_i, MAGERR_GAAP_Z, MAGERR_GAAP_Y, MAGERR_GAAP_J, MAGERR_GAAP_H, MAGERR_GAAP_Ks, SG2DPHOT from KiDS_DR4_0_ugriZYJHKs_cat_fits_V3 where RAJ2000 BETWEEN %.6f AND %.6f AND DECJ2000 BETWEEN %.6f and %.6f and SG2DPHOT = 0;" % (RAMin, RAMax, decMin, decMax)
         r=requests.get('http://archive.eso.org/tap_cat/sync?',
                         params = {'REQUEST': 'doQuery',
@@ -558,11 +560,11 @@ def KiDSDR4Retriever(RADeg, decDeg, halfBoxSizeDeg = 18.0/60.0, optionsDict = {}
             outFile.write(r.raw.data)
 
     # Load/parse table
-    print("... reading catalog %s ..." % (outFileName))
+    logger.info("... reading catalog %s ..." % (outFileName))
     try:
         tab=atpy.Table().read(outFileName)
     except ValueError:
-        print("... no objects in catalog - skipping ...")
+        logger.info("... no objects in catalog - skipping ...")
         return None
 
     magKey="MAG_GAAP_$BAND"
@@ -631,7 +633,7 @@ def ATLASDR4Retriever(RADeg, decDeg, halfBoxSizeDeg = 18.0/60.0, optionsDict = {
     outFileName=cacheDir+os.path.sep+"ATLASDR4_%.4f_%.4f_%.4f.fits" % (RADeg, decDeg, halfBoxSizeDeg)
     if os.path.exists(outFileName) == False or 'refetch' in list(optionsDict.keys()) and optionsDict['refetch'] == True:
         RAMin, RAMax, decMin, decMax=astCoords.calcRADecSearchBox(RADeg, decDeg, halfBoxSizeDeg)
-        print("... downloading catalog %s ..." % (outFileName))
+        logger.info("... downloading catalog %s ..." % (outFileName))
         query="select sourceID, ra2000, dec2000, uPetroMag, uPetroMagErr, gPetroMag, gPetroMagErr, rPetroMag, rPetroMagErr, iPetroMag, iPetroMagErr, zPetroMag, zPetroMagErr, uAperMagNoAperCorr3, uAperMag3Err, gAperMagNoAperCorr3, gAperMag3Err, rAperMagNoAperCorr3, rAperMag3Err, iAperMagNoAperCorr3, iAperMag3Err, zAperMagNoAperCorr3, zAperMag3Err, aU, aG, aR, aI, aZ, pGalaxy, pStar, pNoise, pSaturated from atlas_er4_ugriz_catMetaData_fits_V3 where ra2000 BETWEEN %.4f AND %.4f AND dec2000 BETWEEN %.4f and %.4f and priOrSec = 0;" % (RAMin, RAMax, decMin, decMax)
         r=requests.get('http://archive.eso.org/tap_cat/sync?',
                         params = {'REQUEST': 'doQuery',
@@ -645,10 +647,10 @@ def ATLASDR4Retriever(RADeg, decDeg, halfBoxSizeDeg = 18.0/60.0, optionsDict = {
             outFile.write(r.raw.data)
 
     # Load/parse table
-    print("... reading catalog %s ..." % (outFileName))
+    logger.info("... reading catalog %s ..." % (outFileName))
     tab=atpy.Table().read(outFileName)
     if len(tab) == 0:
-        print("... no objects in catalog - skipping ...")
+        logger.info("... no objects in catalog - skipping ...")
         return None
     # ESO TAP used to return upper case column names, but now returns them as given in the query
     for col in tab.colnames:
@@ -746,14 +748,14 @@ def PS1Retriever(RADeg, decDeg, halfBoxSizeDeg = 18.0/60.0, optionsDict = {}):
         os.makedirs(cacheDir, exist_ok = True)
 
     outFileName=cacheDir+os.path.sep+"PS1_%.4f_%.4f_%.4f.fits" % (RADeg, decDeg, halfBoxSizeDeg)
-    print("... getting PS1 photometry (file: %s) ..." % (outFileName))
+    logger.info("... getting PS1 photometry (file: %s) ..." % (outFileName))
 
     if decDeg < -30:
-        print("... outside PS1 area - skipping ...")
+        logger.info("... outside PS1 area - skipping ...")
         return None
 
     if os.path.exists(outFileName) == False or 'refetch' in list(optionsDict.keys()) and optionsDict['refetch'] == True:
-        print("... fetching from the internet ...")
+        logger.info("... fetching from the internet ...")
         #query="""select o.objID, o.raMean, o.decMean,
         #m.gMeanKronMag, m.rMeanKronMag, m.iMeanKronMag, m.zMeanKronMag, m.yMeanKronMag, m.gMeanKronMagErr, m.rMeanKronMagErr, m.iMeanKronMagErr, m.zMeanKronMagErr, m.yMeanKronMagErr, m.iMeanPSFMag
         #from fGetNearbyObjEq(%.6f, %.6f, %.6f) nb
@@ -846,11 +848,11 @@ def SDSSRetriever(RADeg, decDeg, halfBoxSizeDeg = 18.0/60.0, DR = 12, optionsDic
 
     outFileName=outFileName.replace(".csv", "_%s.csv" % (tableName))
 
-    print("... getting SDSS DR%d photometry (file: %s) ..." % (DR, outFileName))
+    logger.info("... getting SDSS DR%d photometry (file: %s) ..." % (DR, outFileName))
 
     if os.path.exists(outFileName) == False or 'refetch' in list(optionsDict.keys()) and optionsDict['refetch'] == True:
 
-        print("... fetching from the internet ...")
+        logger.info("... fetching from the internet ...")
 
         # Clean galaxy photometry query - note flags for r-band only, may want to change
         # We may want to add something that does multiple queries if we want a bigger area from the standard
@@ -939,7 +941,7 @@ def SDSSRetriever(RADeg, decDeg, halfBoxSizeDeg = 18.0/60.0, DR = 12, optionsDic
                 except:
                     os.remove(outFileName)
                     if "".join(lines).find("queries allowed per minute") != -1:
-                        print("... exceeded server queries per minute limit - waiting 70 sec ...")
+                        logger.info("... exceeded server queries per minute limit - waiting 70 sec ...")
                         time.sleep(70)
                         return "retry"
                     raise Exception("Couldn't parse SDSS query response (the service may have changed) - got: %s"
@@ -1006,7 +1008,7 @@ def DECaLSRetriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR = None, option
     outFileName=cacheDir+os.path.sep+"DECaLS%s_%.4f_%.4f_%.2f.fits" % (DR, RADeg, decDeg,
                                                                             halfBoxSizeDeg)
 
-    print("... getting DECaLS %s photometry ..." % (DR))
+    logger.info("... getting DECaLS %s photometry ..." % (DR))
 
     bricksTab=optionsDict['bricksTab']
     # DRTab=optionsDict['DRTab']
@@ -1042,19 +1044,19 @@ def DECaLSRetriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR = None, option
         os.makedirs(cacheDir+os.path.sep+subDir, exist_ok = True)
         fileName=cacheDir+os.path.sep+subDir+os.path.sep+"tractor-%s.fits" % (mrow['BRICKNAME'])
         if os.path.exists(fileName) == False:
-            print("... retrieving tractor catalog from web: %s ..." % (url))
+            logger.info("... retrieving tractor catalog from web: %s ..." % (url))
             try:
                 urllib.request.urlretrieve(url, filename = fileName)
             except:
                 with open("wget_failed.sh", "a") as outFile:
                     outFile.write("wget -nc %s\n" % (url))
-                print("... WARNING: failed to fetch from %s" % (url))
+                logger.warning("... WARNING: failed to fetch from %s" % (url))
         try:
-            print("... reading from cache: %s ..." % (fileName))
+            logger.info("... reading from cache: %s ..." % (fileName))
             tractorTab=atpy.Table.read(fileName)
             tractorTabs.append(tractorTab)
         except:
-            print("... possibly a 404 error for %s - check if cached file is corrupted ..." % (fileName))
+            logger.info("... possibly a 404 error for %s - check if cached file is corrupted ..." % (fileName))
     if 'downloadOnly' in optionsDict.keys() and optionsDict['downloadOnly'] == True:
         return None
 
@@ -1246,12 +1248,12 @@ def DL_DECaLSDR10Retriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR = None,
             result.write(outFileName, overwrite = True)
         except:
             result=None
-            print("... WARNING: datalab query failed to get %s" % (outFileName))
+            logger.warning("... WARNING: datalab query failed to get %s" % (outFileName))
     else:
         if 'fetchAndCacheOnly' in optionsDict.keys() and optionsDict['fetchAndCacheOnly'] == True:
-            print("... already retrieved: %s ..." % (outFileName))
+            logger.info("... already retrieved: %s ..." % (outFileName))
             return None
-        print("... reading from cache: %s ..." % (outFileName))
+        logger.info("... reading from cache: %s ..." % (outFileName))
         result=atpy.Table().read(outFileName)
 
     if result is None:
@@ -1296,12 +1298,12 @@ def DL_DECaLSDR11Retriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR = None,
             result.write(outFileName, overwrite = True)
         except:
             result=None
-            print("... WARNING: datalab query failed to get %s" % (outFileName))
+            logger.warning("... WARNING: datalab query failed to get %s" % (outFileName))
     else:
         if 'fetchAndCacheOnly' in optionsDict.keys() and optionsDict['fetchAndCacheOnly'] == True:
-            print("... already retrieved: %s ..." % (outFileName))
+            logger.info("... already retrieved: %s ..." % (outFileName))
             return None
-        print("... reading from cache: %s ..." % (outFileName))
+        logger.info("... reading from cache: %s ..." % (outFileName))
         result=atpy.Table().read(outFileName)
 
     if result is None:
@@ -1335,7 +1337,7 @@ def DL_DECaLSDR10RetrieverPhotoZ(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR =
         os.makedirs(cacheDir, exist_ok = True)
 
     if 'token' not in list(optionsDict.keys()):
-        print("ERROR: Token must be provided for fetching photo-z.")
+        logger.error("ERROR: Token must be provided for fetching photo-z.")
         return None
 
     outFileName=cacheDir+os.path.sep+"DL_DECaLSDR10_photoz_%.4f_%.4f_%.2f.fits" % (RADeg, decDeg, halfBoxSizeDeg)
@@ -1349,17 +1351,17 @@ def DL_DECaLSDR10RetrieverPhotoZ(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR =
                                  snr_g, snr_r, snr_i, snr_z, snr_w1, snr_w2, type, maskbits, nest4096 from ls_dr10.tractor where\
                                  RA BETWEEN %.6f AND %.6f AND DEC BETWEEN %.6f and %.6f' % (RAMin, RAMax, decMin, decMax)
         try:
-            print("\nQuerying from ls_dr10.tractor table...")
+            logger.info("\nQuerying from ls_dr10.tractor table...")
             qc.query(sql=queryTractor, fmt='csv', out='mydb://temptablezfetch', drop=True)
         except:
-            print("... WARNING: datalab query failed to get %s" % (outFileName))
+            logger.warning("... WARNING: datalab query failed to get %s" % (outFileName))
             return None
 
         queryZMatch = 'select t.*, z.ls_id, z.z_phot_mean, z.z_phot_mean_i, z_phot_median, z_phot_median_i, z.z_phot_std, z.z_phot_std_i, z.z_phot_l68, z.z_phot_l68_i, z.z_phot_l95, z.z_phot_l95_i, z.z_phot_u68, z.z_phot_u68_i, z.z_phot_u95, z.z_phot_u95_i, z.z_spec\
                         from mydb://temptablezfetch AS t JOIN ls_dr10.photo_z AS z ON t.ls_id = z.ls_id'
 
         try:
-            print("\nMatching with ls_dr10.photo_z table...")
+            logger.info("\nMatching with ls_dr10.photo_z table...")
             resultPhotoZ=qc.query(sql=queryZMatch, fmt = 'table', token=token)
             resultPhotoZ.write(outFileName, overwrite = True)
         except:
@@ -1367,9 +1369,9 @@ def DL_DECaLSDR10RetrieverPhotoZ(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR =
 
     else:
         if 'fetchAndCacheOnly' in optionsDict.keys() and optionsDict['fetchAndCacheOnly'] == True:
-            print("... already retrieved: %s ..." % (outFileName))
+            logger.info("... already retrieved: %s ..." % (outFileName))
             return None
-        print("... reading from cache: %s ..." % (outFileName))
+        logger.info("... reading from cache: %s ..." % (outFileName))
         resultPhotoZ=atpy.Table().read(outFileName)
 
     if resultPhotoZ is None:
@@ -1510,7 +1512,7 @@ def RubinDP1Retriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, optionsDict = {
         tab=tap.run_sync(query).to_table()
         tab.write(outFileName, overwrite = True)
     else:
-        print("... reading from cache: %s ..." % (outFileName))
+        logger.info("... reading from cache: %s ..." % (outFileName))
         tab=atpy.Table().read(outFileName)
 
     # Correct for dust extinction - probably needs tweaking for Rubin, not done yet
@@ -1580,7 +1582,7 @@ def RubinDP2Retriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, optionsDict = {
         tab=runTAPQueryAsync(tap, query)
         tab.write(outFileName, overwrite = True)
     else:
-        print("... reading from cache: %s ..." % (outFileName))
+        logger.info("... reading from cache: %s ..." % (outFileName))
         tab=atpy.Table().read(outFileName)
 
     # Correct for dust extinction - probably needs tweaking for Rubin, not done yet
@@ -1756,7 +1758,7 @@ def addExtraPhoto(RADeg, decDeg, catalog, halfBoxSizeDeg = 9.0/60.0, optionsDict
         extraRetriever=optionsDict["extraRetriever"]
         extraCat=extraRetriever(RADeg, decDeg, halfBoxSizeDeg = halfBoxSizeDeg, optionsDict = optionsDict['extraOptions'])
         if extraCat == None or extraCat == []:
-            print("No objects found")
+            logger.info("No objects found")
             return None
 
         RAs_extra=[]
@@ -1813,7 +1815,7 @@ def FITSRetriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, optionsDict = {}):
     # If the position isn't actually in our galaxy catalog, we give up now
     rDeg=astCoords.calcAngSepDeg(RADeg, decDeg, tab['RADeg'].data, tab['decDeg'].data)
     if rDeg.min() > halfBoxSizeDeg:
-        print("... no galaxies found in FITS catalog near RA, dec = (%.6f, %.6f) ..." % (RADeg, decDeg))
+        logger.info("... no galaxies found in FITS catalog near RA, dec = (%.6f, %.6f) ..." % (RADeg, decDeg))
         return None
     tab=tab[np.where(rDeg < halfBoxSizeDeg)]
 

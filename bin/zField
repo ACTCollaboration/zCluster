@@ -16,6 +16,7 @@ from zCluster import retrievers
 from zCluster import PhotoRedshiftEngine
 from zCluster import clusters
 from zCluster import catalogs
+from zCluster import logs
 import pickle
 import urllib
 import time
@@ -100,6 +101,7 @@ if __name__ == '__main__':
 
     parser=makeParser()
     args=parser.parse_args()
+    logs.setUpLogging()
 
     RADeg=args.RADeg
     decDeg=args.decDeg

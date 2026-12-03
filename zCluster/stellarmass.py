@@ -16,6 +16,8 @@ from scipy import interpolate
 from scipy import stats
 import pylab
 import itertools
+import logging
+logger=logging.getLogger('zCluster')
 
 #-------------------------------------------------------------------------------------------------------------
 def setUpStellarMassSEDs(stellarMassModelDir, passbandsList, z, solarMetallicityOnly = True):
@@ -25,7 +27,7 @@ def setUpStellarMassSEDs(stellarMassModelDir, passbandsList, z, solarMetallicity
 
     """
 
-    print(">>> Setting up stellar population models")
+    logger.info(">>> Setting up stellar population models")
     t0=time.time()
     EBMinusVList=np.linspace(0, 0.48, 13).tolist()
     modelSEDDictList=[]
@@ -36,7 +38,7 @@ def setUpStellarMassSEDs(stellarMassModelDir, passbandsList, z, solarMetallicity
     count=0
     for modelSEDFileName in modelSEDFileNames:
         count=count+1
-        print("... %d/%d ..." % (count, len(modelSEDFileNames)))
+        logger.info("... %d/%d ..." % (count, len(modelSEDFileNames)))
         modelSED=astSED.BC03Model(modelSEDFileName)
         # Only use ages less than age of the Universe
         ages=np.array(modelSED.ages)[np.less(modelSED.ages, astCalc.tz(z))]
@@ -60,7 +62,7 @@ def setUpStellarMassSEDs(stellarMassModelDir, passbandsList, z, solarMetallicity
                 modelSEDDict['stellarMass']=interpolate.splev(modelSEDDict['ageGyr'], modelMassDict['tckMass'])
                 modelSEDDictList.append(modelSEDDict)
     t1=time.time()
-    print("... took %.3f sec" % (t1-t0))
+    logger.info("... took %.3f sec" % (t1-t0))
 
     return modelSEDDictList
 
@@ -149,7 +151,7 @@ def getMetallicity(modelFamily, modelPath):
 
     """
     if modelFamily == "M05":
-        print("no code to get M05 metallicity yet")
+        logger.info("no code to get M05 metallicity yet")
         ipshell()
         sys.exit()
         tauGyr=float(modelPath[modelPath.find("_e")+2:modelPath.find("_z")])

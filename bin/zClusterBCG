@@ -377,6 +377,7 @@ if __name__ == '__main__':
                         help="""Write out .png image plot to the BCGsCache directory.""", 
                         default = False)
     args = parser.parse_args()
+    logs.setUpLogging()
     
     catalogFileName=args.catalogFileName
     resultsDir=args.resultsDir

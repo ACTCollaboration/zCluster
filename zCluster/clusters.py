@@ -18,6 +18,8 @@ from astropy.coordinates import match_coordinates_sky
 from PIL import Image
 from PIL import ImageDraw
 import pylab as plt
+import logging
+logger=logging.getLogger('zCluster')
 
 #------------------------------------------------------------------------------------------------------------
 def getCatalogArrays(catalog):
@@ -457,7 +459,7 @@ def makeWeightedNz(RADeg, decDeg, catalog, zPriorMax, weightsType, minDistanceMp
     # Sanity check: if we didn't find a decent number of galaxies close to the cluster centre, 
     # the cluster is probably not actually in the optical catalog footprint (e.g., just outside edge of S82)
     if applySanityCheckRadius == True and np.sum(np.less(np.degrees(tanArray), sanityCheckRadiusArcmin/60.0)) == 0:
-        print("... no galaxies within %.1f' of cluster position ..." % (sanityCheckRadiusArcmin))
+        logger.info("... no galaxies within %.1f' of cluster position ..." % (sanityCheckRadiusArcmin))
         return None
 
     # Assume same z grid for all objects, calculate DAs
@@ -676,7 +678,7 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
                                  areaMask = areaMask, wcs = wcs, catalogArrays = catalogArrays)
     # Masking sanity check that isn't fully implemented (in some cases would just need to bump up mask resolution)
     if max(bckNzDict['areaMpc2']) > (np.pi*(4**2-3**2)): 
-        print("... WARNING: max(areaMpc2) = %.3f > %.3f at (RADeg, decDeg) = (%.6f, %.6f)" % (max(bckNzDict['areaMpc2']), np.pi*(4**2-3**2), RADeg, decDeg))        
+        logger.warning("... WARNING: max(areaMpc2) = %.3f > %.3f at (RADeg, decDeg) = (%.6f, %.6f)" % (max(bckNzDict['areaMpc2']), np.pi*(4**2-3**2), RADeg, decDeg))        
         #raise Exception("Mask resolution is too coarse - area from mask > area of circular annulus") 
     
     # Delta calculation with bootstrap error over the whole z range
@@ -729,7 +731,7 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
             delta_at_z=delta[deltaIndex]
             errDelta_at_z=errDelta[deltaIndex]
         except:
-            print("... no valid delta value ...")
+            logger.info("... no valid delta value ...")
             return None
         
         # The curve used to choose z (also used for finding the second best solution below)
@@ -756,14 +758,14 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
         if filterMethod is not None:
             pzToCheck_validDelta=significant*pzToCheck[validMask]
             if pzToCheck_validDelta.max() <= 0:
-                print("... no redshift passes the %s filter ..." % (filterMethod))
+                logger.info("... no redshift passes the %s filter ..." % (filterMethod))
                 return None
             zIndex=np.argmax(pzToCheck_validDelta)
             z=zDelta[zIndex]
             delta_at_z=delta[zIndex]
             errDelta_at_z=errDelta[zIndex]
             if z < zPriorMin or z > zPriorMax:
-                print("... not within z prior range ...")
+                logger.info("... not within z prior range ...")
                 return None
         assert(np.isinf(delta_at_z) == False)
 
@@ -784,7 +786,7 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
             zAlt, delta_at_zAlt, errDelta_at_zAlt, NExcess_at_zAlt, optSNR_at_zAlt=None, None, None, None, None
             
     else:
-        print("... background area too small - skipping ...")
+        logger.info("... background area too small - skipping ...")
         return None
     
     zIndex=np.argmin(np.abs(zArray-z))

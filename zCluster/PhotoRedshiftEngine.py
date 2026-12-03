@@ -15,6 +15,8 @@ import string
 import glob
 import pickle
 import time
+import logging
+logger=logging.getLogger('zCluster')
 
 # Limits on input photometry used in PhotoRedshiftEngine.calcPhotoRedshifts. Values outside these are not
 # physical (they are sentinels for missing data, or junk), and would overflow the magnitude -> flux conversion.
@@ -52,7 +54,7 @@ class PhotoRedshiftEngine:
         """
 
         if zStep < 0:
-            print("... WARNING: zStep was negative - forced to be positive")
+            logger.warning("... WARNING: zStep was negative - forced to be positive")
             zStep=abs(zStep)
         self.zRange=np.linspace(zMin, zMax, int(((zMax+zStep)-zMin)/zStep))
 
@@ -128,7 +130,7 @@ class PhotoRedshiftEngine:
             if templateSet not in self.DEFAULT_TEMPLATE_SETS:
                 raise Exception("Unknown template set '%s' - options are: %s"
                                 % (templateSet, ", ".join(self.DEFAULT_TEMPLATE_SETS.keys())))
-            print(">>> Using default %s templates" % (templateSet))
+            logger.info(">>> Using default %s templates" % (templateSet))
             pickleFileName=None
             SEDDir=zCluster.__path__[0]+os.path.sep+'SED'
             self.SEDFiles=[]
@@ -139,7 +141,7 @@ class PhotoRedshiftEngine:
             #self.SEDFiles=glob.glob(zCluster.__path__[0]+os.path.sep+"SED/BC03Templates/*.res")#+glob.glob(zCluster.__path__[0]+os.path.sep+"SED/CWW/*.sed")
         else:
             # We'll try a few different extensions
-            print(">>> Using custom template set from %s" % (templatesDir))
+            logger.info(">>> Using custom template set from %s" % (templatesDir))
             pickleFileName=templatesDir+os.path.sep+"templates_%s.pkl" % (passbandSet)
             self.SEDFiles=glob.glob(templatesDir+os.path.sep+"*.res")
             self.SEDFiles=self.SEDFiles+glob.glob(templatesDir+os.path.sep+"*.dat")
@@ -310,7 +312,7 @@ class PhotoRedshiftEngine:
         to 0.
 
         """
-        print("... calculating zero point offsets for each band using objects with spec-zs ...")
+        logger.info("... calculating zero point offsets for each band using objects with spec-zs ...")
         specZCatalog=[galaxy for galaxy in galaxyCatalog if zSpecColumn in galaxy.keys() and galaxy[zSpecColumn] > 0]
         if len(specZCatalog) == 0:
             raise Exception("No objects with spec-zs (column '%s' > 0) found - can't fit for zero point offsets" % (zSpecColumn))
@@ -360,7 +362,7 @@ class PhotoRedshiftEngine:
         modFluxJy=modFluxJy[positiveFlux]
         modMags=-2.5*np.log10(modFluxJy/1e23)-48.6
         diffMags=magAB[useGalaxy][positiveFlux]-modMags
-        print("... using %d/%d objects with spec-zs ..." % (diffMags.shape[0], len(specZCatalog)))
+        logger.info("... using %d/%d objects with spec-zs ..." % (diffMags.shape[0], len(specZCatalog)))
 
         # Average after taking out differenced 99 values for missing data
         ZPOffsets=[]
@@ -370,10 +372,10 @@ class PhotoRedshiftEngine:
             if len(d) > 0:
                 ZPOffsets.append(np.median(d))
             else:
-                print("... WARNING: no usable objects with spec-zs have data in band %s - setting zero point offset to 0 ..." % (self.bands[i]))
+                logger.warning("... WARNING: no usable objects with spec-zs have data in band %s - setting zero point offset to 0 ..." % (self.bands[i]))
                 ZPOffsets.append(0.0)
         self.ZPOffsets=np.array(ZPOffsets)
-        print("... offsets found: %s mag." % (str(self.ZPOffsets)))
+        logger.info("... offsets found: %s mag." % (str(self.ZPOffsets)))
 
     
     def calcPhotoRedshifts(self, galaxyCatalog, calcMLRedshiftAndOdds = False, returnPZ = True,
@@ -403,7 +405,7 @@ class PhotoRedshiftEngine:
         if len(galaxyCatalog) == 0:
             return None
         if self.ZPOffsets.sum() != 0:
-            print("... applying zero-point offsets:", self.ZPOffsets, "...")
+            logger.info("... applying zero-point offsets: %s ..." % (str(self.ZPOffsets)))
         fluxDict=self._prepareFluxes(galaxyCatalog)
         magAB=fluxDict['magAB']
         sedFlux=fluxDict['sedFlux']
@@ -585,10 +587,10 @@ class PhotoRedshiftEngine:
         wantedKeys=['log10StellarMass']
         count=0
         DL=astCalc.dl(z)
-        print(">>> Estimating stellar masses")
+        logger.info(">>> Estimating stellar masses")
         for objDict in galaxyCatalog:
             count=count+1
-            print("... %d/%d ..." % (count, len(galaxyCatalog)))
+            logger.info("... %d/%d ..." % (count, len(galaxyCatalog)))
             mags=[]
             magErrs=[]
             for band in self.bands:
