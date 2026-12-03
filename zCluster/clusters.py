@@ -573,7 +573,7 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
     filterMethod sets which peaks in the curve used to choose z are allowed:
 
         - None (default): any peak - z is simply the highest peak (within the z prior range).
-        - 'delta': only where delta/errDelta > 3 (the behaviour of zCluster v0.5.x and earlier - use this
+        - 'delta': only where delta/errDelta > 3 (the behaviour of zCluster v0.6.0 and earlier - use this
           to reproduce previous results).
         - 'optSNR': only where optSNR > minOptSNR.
 

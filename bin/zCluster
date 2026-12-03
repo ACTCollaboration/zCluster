@@ -568,7 +568,7 @@ def makeParser():
     parser.add_argument("--filter", dest="filterMethod", choices = ["none", "delta", "optSNR"], default = "none",
                         help="Which peaks in the odds (or p(z)) curve may be chosen as the cluster redshift.\
                         'none' (default): the highest peak in the z prior range. 'delta': only peaks where\
-                        delta/errDelta > 3 (the default in zCluster v0.5.x and earlier - use with --write-delta to\
+                        delta/errDelta > 3 (the default in zCluster v0.6.0 and earlier - use with --write-delta to\
                         reproduce previous results). 'optSNR': only peaks where optSNR > --min-optSNR. Objects\
                         with no allowed peak are left out of the output catalog. Note that on random positions\
                         and ACT DR6 clusters in Rubin DP2, 'none' followed by a cut on optSNR worked best.")

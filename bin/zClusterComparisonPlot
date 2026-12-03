@@ -108,7 +108,7 @@ if __name__ == '__main__':
                         default = 1e6, type = float)
     parser.add_argument("--use-delta", dest="useDelta", default = False, action = "store_true",
                         help="""Use delta instead of optSNR for the cut and the right-hand panel (the
-                        behaviour of zClusterComparisonPlot in zCluster v0.5.x and earlier). Needs a zCluster
+                        behaviour of zClusterComparisonPlot in zCluster v0.6.0 and earlier). Needs a zCluster
                         catalog with a delta column (zCluster --write-delta).""")
     parser.add_argument("-d", "--delta-min", dest="deltaMin", help="""Minimum delta for statistics, with
                         --use-delta (default: 3.0).""", default = 3.0, type = float)
