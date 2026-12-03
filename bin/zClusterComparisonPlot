@@ -87,20 +87,35 @@ if __name__ == '__main__':
                         file name in order to be latex friendly.""", default = None)
     parser.add_argument("-s", "--marker-size", dest="markerSize", help="Size of markers in the plot.",
                         default = 5, type = float)
-    parser.add_argument("-S", "--spec-z-only", dest="specRedshiftsOnly", help="""If inCatalog contains a 
-                        column named redshiftType, selects only objects with redshiftType = 'spec'.""",
-                        default = False, action = "store_true")
+    parser.add_argument("-a", "--all-z", dest="allRedshifts", help="""Compare against all redshifts in
+                        inCatalog, not just spectroscopic ones. By default, if inCatalog has a column named
+                        redshiftType, only objects with redshiftType = 'spec' are used. With this option (or if
+                        there is no redshiftType column), the comparison may include photometric redshifts:
+                        a warning is printed, and the input redshifts are labelled z_in rather than z_s in the
+                        plot.""", default = False, action = "store_true")
+    parser.add_argument("-S", "--spec-z-only", dest="specRedshiftsOnly", help="""Only use objects with
+                        redshiftType = 'spec'. This is now the default, so this switch does nothing (kept so
+                        that older scripts still work).""", default = False, action = "store_true")
     parser.add_argument("-t", "--title", dest="plotTitle", help="Plot title.", default = None)
     parser.add_argument("-z", "--z-min", dest="zMin", help="""Minimum redshift for plotting and overall
                         statistics (default: 0.0).""", default = 0.0, type = float)
     parser.add_argument("-Z", "--z-max", dest="zMax", help="""Maximum redshift for plotting and overall
                         statistics (default: 2.0).""", default = 1.999, type = float)
-    parser.add_argument("-d", "--delta-min", dest="deltaMin", help="""Minimum delta for statistics 
-                        (default: 3.0).""", default = 3.0, type = float)
-    parser.add_argument("-D", "--delta-max", dest="deltaMax", help="""Maximum delta for statistics.""", 
+    parser.add_argument("-r", "--optSNR-min", dest="optSNRMin", help="""Minimum optSNR for statistics
+                        (default: 4.0 - in Rubin DP2, about 1%% of random positions have optSNR above this).""",
+                        default = 4.0, type = float)
+    parser.add_argument("-R", "--optSNR-max", dest="optSNRMax", help="""Maximum optSNR for statistics.""",
                         default = 1e6, type = float)
+    parser.add_argument("--use-delta", dest="useDelta", default = False, action = "store_true",
+                        help="""Use delta instead of optSNR for the cut and the right-hand panel (the
+                        behaviour of zClusterComparisonPlot in zCluster v0.5.x and earlier). Needs a zCluster
+                        catalog with a delta column (zCluster --write-delta).""")
+    parser.add_argument("-d", "--delta-min", dest="deltaMin", help="""Minimum delta for statistics, with
+                        --use-delta (default: 3.0).""", default = 3.0, type = float)
+    parser.add_argument("-D", "--delta-max", dest="deltaMax", help="""Maximum delta for statistics, with
+                        --use-delta.""", default = 1e6, type = float)
     parser.add_argument("-l", "--inlabel", dest="inLabel", help="""Subscript label for input redshifts
-                        (default: s).""", default = "s")
+                        (default: s if only spectroscopic redshifts are used, otherwise in).""", default = None)
     parser.add_argument("-y", "--yrange", dest="yRangeStr", help="""Range of the plot y-axis (which
                         is the difference between the inCatalog redshift and the redshift in 
                         zClusterCatalog), given in the format yMin:yMax.""", default = "-0.55:0.55")
@@ -117,10 +132,11 @@ if __name__ == '__main__':
         plotTitle=str(args.plotTitle)
     else:
         plotTitle=None
-    deltaMin=args.deltaMin
-    deltaMax=args.deltaMax
-    if args.inLabel != None:
-        inLabel=str(args.inLabel)
+    # The statistic used for the cut (and the right-hand panel)
+    if args.useDelta == True:
+        statKey, statMin, statMax, statLabel='delta', args.deltaMin, args.deltaMax, r'\delta'
+    else:
+        statKey, statMin, statMax, statLabel='optSNR', args.optSNRMin, args.optSNRMax, r'{\rm optSNR}'
     if args.yRangeStr != None:
         yRangeStr=str(args.yRangeStr)
     else:
@@ -133,6 +149,13 @@ if __name__ == '__main__':
         inTab=atpy.Table().read(inCatalogFileName)
         
     outTab=atpy.Table().read(outCatalogFileName)
+    if statKey not in outTab.keys():
+        if statKey == 'optSNR':
+            raise Exception("No optSNR column in %s (made by an older zCluster?) - use --use-delta for a delta cut instead."
+                            % (outCatalogFileName))
+        else:
+            raise Exception("No delta column in %s - run zCluster with --write-delta to include it."
+                            % (outCatalogFileName))
 
     if args.outLabel is None:
         outFileName="comparison_"+os.path.split(inCatalogFileName)[-1].replace(".fits", "").replace(".csv", "")+"_vs_"+outCatalogFileName
@@ -148,12 +171,21 @@ if __name__ == '__main__':
     else:
         raise Exception("didn't find 'z' or 'redshift' column in input table %s" % (inCatalogFileName))
 
-    # Optionally cut down to spec-zs only (if we can)
-    if args.specRedshiftsOnly == True:
-        if 'redshiftType' not in inTab.keys():
-            raise Exception("inCatalog should contain 'redshiftType' column if you want to use the -S switch.")
+    # Use only spec-zs, unless asked not to (or we can't tell which they are)
+    if args.allRedshifts == True and args.specRedshiftsOnly == True:
+        raise Exception("-a (--all-z) and -S (--spec-z-only) can't be used together.")
+    if 'redshiftType' in inTab.keys() and args.allRedshifts == False:
         inTab=inTab[inTab['redshiftType'] == 'spec']
-        print(">>> Using only objects with spectroscopic redshifts ...")
+        onlySpec=True
+        print(">>> Using only objects with spectroscopic redshifts (redshiftType = 'spec'; use -a to include all) ...")
+    elif args.specRedshiftsOnly == True:
+        raise Exception("inCatalog should contain 'redshiftType' column if you want to use the -S switch.")
+    else:
+        onlySpec=False
+    if args.inLabel is not None:
+        inLabel=str(args.inLabel)
+    else:
+        inLabel='s' if onlySpec == True else 'in'
         
     # Now cross matching against spec-zs table by nearest match in zCluster results file by coords
     # Because zCluster now estimates its own RADeg, decDeg postion
@@ -164,6 +196,22 @@ if __name__ == '__main__':
     mask=np.less(rDeg.value, xMatchRadiusDeg)
     cutTab=outTab[xIndices[mask]]
     inTab=inTab[mask]
+
+    # Warn if the comparison includes redshifts that are (or may be) photometric
+    zWarning=None
+    if onlySpec == False:
+        if 'redshiftType' in inTab.keys():
+            numNotSpec=(inTab['redshiftType'] != 'spec').sum()
+            if numNotSpec > 0:
+                zWarning=("WARNING: %d of the %d matched objects do not have spectroscopic redshifts (redshiftType"
+                          " != 'spec') - statistics compare against a mix of spectroscopic and photometric"
+                          " redshifts. Leave out -a to compare against spectroscopic redshifts only."
+                          % (numNotSpec, len(inTab)))
+        else:
+            zWarning=("WARNING: inCatalog has no redshiftType column, so spectroscopic and photometric redshifts"
+                      " can't be told apart - statistics may include comparisons with photometric redshifts.")
+    if zWarning is not None:
+        print(">>> "+zWarning)
         
     tab=atpy.Table()
     tab.add_column(inTab['name'])
@@ -172,16 +220,17 @@ if __name__ == '__main__':
     tab.add_column(atpy.Column(inTab[zKey], 'zIn'))
     tab.add_column(cutTab['z'])
     tab.add_column(atpy.Column(tab['zIn']-tab['z'], 'zDiff'))
-    tab.add_column(cutTab['delta'])
-    tab.add_column(cutTab['errDelta'])
+    for key in ['optSNR', 'NExcess', 'delta', 'errDelta']:
+        if key in cutTab.keys():
+            tab.add_column(cutTab[key])
     tab.add_column(cutTab['offsetArcmin'])
     tab.add_column(cutTab['offsetMpc'])
     tab=tab[np.where(tab['z'] > 0)] # because filled in -99 for fails/missing clusters (e.g., not in S82)
-    tab=tab[np.where(tab['delta'] != np.inf)]
+    tab=tab[np.isfinite(tab[statKey])]
     
     zIn=tab['zIn']
     zOut=tab['z']
-    delta=tab['delta']
+    stat=tab[statKey]
     diff=tab['zDiff']
     diff_over1plusz=diff/(1+tab['zIn'])
 
@@ -217,17 +266,16 @@ if __name__ == '__main__':
         outDir=os.path.dirname(debias_outCatalogFileName)
         outTab.write(outDir+os.path.sep+"debiased_"+os.path.basename(debias_outCatalogFileName), overwrite = True)
 
-    # Stats based on delta cut by z
+    # Stats based on optSNR (or delta) cut by z
     zCutsList=[[0.1, 0.5], [0.5, 1.0], [1.0, 2.0], [args.zMin, args.zMax]]
-    if deltaMin != None:
-        print(">>> Stats for delta > %.2f:" % (deltaMin))
+    if statMin != None:
+        print(">>> Stats for %s > %.2f:" % (statKey, statMin))
         for zCuts in zCutsList:
             zMin=zCuts[0]
             zMax=zCuts[1]
-            deltaMask=np.logical_and(np.greater(delta, deltaMin), np.less(delta, deltaMax))
-            notMask=np.less(delta, deltaMin)
+            statMask=np.logical_and(np.greater(stat, statMin), np.less(stat, statMax))
             zMask=np.logical_and(np.greater(zIn, zMin), np.less(zIn, zMax))
-            mask=np.logical_and(zMask, deltaMask)
+            mask=np.logical_and(zMask, statMask)
             if mask.sum() > 0:
                 print(">>> %.2f < z < %.2f (N = %d):" % (zMin, zMax, mask.sum()))
                 maskedDiff=zIn[mask]-zOut[mask]
@@ -247,13 +295,16 @@ if __name__ == '__main__':
                 print("... biweight scale (zIn - zOut) / (1 + zIn)          = %.3f" % (biweightMaskedDiff_over1plusz))
                 print("... fraction with (zIn - zOut) / (1 + zIn) < 0.05   = %.3f" % ((abs(maskedDiff_over1plusz) < 0.05).sum()/len(maskedDiff_over1plusz)))
 
+    if zWarning is not None:
+        print(">>> "+zWarning)
+
     # Default mask / stats for plotting
     zMin=zCutsList[-1][0]
     zMax=zCutsList[-1][1]
-    deltaMask=np.greater(delta, deltaMin)
-    notMask=np.equal(deltaMask, False)
+    statMask=np.logical_and(np.greater(stat, statMin), np.less(stat, statMax))
+    notMask=np.equal(statMask, False)
     zMask=np.logical_and(np.greater(zIn, zMin), np.less(zIn, zMax))
-    mask=np.logical_and(zMask, deltaMask)
+    mask=np.logical_and(zMask, statMask)
     maskedDiff=zIn[mask]-zOut[mask]
     meanMaskedDiff=np.mean(maskedDiff)
     medianMaskedDiff=np.median(maskedDiff)
@@ -285,12 +336,12 @@ if __name__ == '__main__':
     plt.subplot(121)
     plt.subplots_adjust(left = 0.065, bottom = 0.11, right = 0.99, top = 0.97, wspace = 0.01, hspace = 0.24)
 
-    plt.plot(zIn[deltaMask], diff_over1plusz[deltaMask], 'D', color = colors[0], ms = args.markerSize, alpha = args.alpha, mew = 0, zorder = 3)    
+    plt.plot(zIn[statMask], diff_over1plusz[statMask], 'D', color = colors[0], ms = args.markerSize, alpha = args.alpha, mew = 0, zorder = 3)    
     plt.plot(zIn[notMask], diff_over1plusz[notMask], 'D', ms = args.markerSize, color = '#888888', alpha = args.alpha, mew = 0, zorder = 1)
     
     # Dummy points that aren't transparent
-    plt.plot([], [], 'D', color = colors[0], label = r'$\delta > %.0f$' % (deltaMin))
-    plt.plot([], [], 'D', color = '#888888', label = r'$\delta < %.0f$' % (deltaMin))
+    plt.plot([], [], 'D', color = colors[0], label = r'$%s > %g$' % (statLabel, statMin))
+    plt.plot([], [], 'D', color = '#888888', label = r'$%s < %g$' % (statLabel, statMin))
     
     yPlotRange=np.linspace(-1, 1, 10)
     xPlotRange=np.linspace(zMin, zMax, 10)
@@ -315,24 +366,27 @@ if __name__ == '__main__':
     plt.ylabel(r"$(z_{\mathrm{%s}}-z_{\mathrm{c}})$/$(1+z_{\mathrm{%s}})$" % (inLabel, inLabel))
 
     plt.subplot(122)
-    plt.plot(delta[mask], diff_over1plusz[mask], 'D', color = colors[0], ms = args.markerSize, alpha = args.alpha, mew = 0, zorder = 3)
-    plt.plot(delta[notMask], diff_over1plusz[notMask], 'D', color = '#888888', ms = args.markerSize, alpha = args.alpha, mew = 0, zorder = 1)
+    plt.plot(stat[mask], diff_over1plusz[mask], 'D', color = colors[0], ms = args.markerSize, alpha = args.alpha, mew = 0, zorder = 3)
+    plt.plot(stat[notMask], diff_over1plusz[notMask], 'D', color = '#888888', ms = args.markerSize, alpha = args.alpha, mew = 0, zorder = 1)
     yPlotRange=np.linspace(-1, 1, 10)
-    xPlotRange=np.linspace(0, delta.max()*1.1, 10)
+    # optSNR can be negative (when z is chosen with no filter)
+    statPlotMin=min(0, stat.min()*1.1)
+    statPlotMax=stat.max()*1.1
+    xPlotRange=np.linspace(statPlotMin, statPlotMax, 10)
     plt.plot(xPlotRange, [meanMaskedDiff]*len(xPlotRange), 'k--', 
              label = r'mean($z_{\mathrm{%s}}$-$z_{\mathrm{c}}$) = %.3f' % (inLabel, meanMaskedDiff_over1plusz))
     plt.plot(xPlotRange, [meanMaskedDiff-stdMaskedDiff]*len(xPlotRange), 'k:', 
              label = r'$\sigma_{\rm bw}$($z_{\mathrm{%s}}$-$z_{\mathrm{c}}$) = %.3f' % (inLabel, biweightMaskedDiff_over1plusz))
     plt.plot(xPlotRange, [meanMaskedDiff+stdMaskedDiff]*len(xPlotRange), 'k:')
-    plt.plot(np.linspace(0, delta.max()*1.1, 3), [0]*3, 'k-')
-    plt.xlim(0, delta.max()*1.1)
+    plt.plot(np.linspace(statPlotMin, statPlotMax, 3), [0]*3, 'k-')
+    plt.xlim(statPlotMin, statPlotMax)
     plt.yticks(yticks, len(yticks)*[''])
     if yRangeStr != None and yRangeStr != 'auto':
         yMin, yMax=yRangeStr.split(":")
         yMin=float(yMin)
         yMax=float(yMax)
         plt.ylim(yMin, yMax)
-    plt.xlabel(r"$\delta$")
+    plt.xlabel(r"$%s$" % (statLabel))
     #plt.ylabel("$(z_{\mathrm{%s}}-z_{\mathrm{c}})$/$(1+z_{\mathrm{%s}})$" % (inLabel, inLabel))
 
     plt.savefig(plotFileName)
