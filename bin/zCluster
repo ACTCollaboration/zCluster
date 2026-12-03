@@ -340,9 +340,11 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
             obj['offsetArcmin']=0
             obj.update(NO_RESULT_VALUES)
             # Retrievers return None if the query failed (they log a warning), or there are no galaxies. Skipped
-            # objects aren't recorded in the .db file, so they will be tried again if zCluster is rerun.
+            # objects aren't recorded in the .db files (see runCatalog), so they will be tried again if zCluster
+            # is rerun (cheaply, if an empty catalog was cached)
             if galaxyCatalog is None or len(galaxyCatalog) == 0:
                 logger.info("no galaxy catalog retrieved (no galaxies, or the query failed) - skipping")
+                obj['skipped']=True
                 continue
             if galaxyCatalog is not None:
                 
@@ -776,7 +778,7 @@ if __name__ == '__main__':
     if retriever is None:
         retriever=retrievers.FITSRetriever
         extraRetriever, extraOptions, extraPassbandSet=retrievers.getRetriever(args.addExtraPhoto, maxMagError = maxMagError)
-        if cacheDir is not None:
+        if cacheDir is not None and extraOptions is not None:
             extraOptions['altCacheDir']=cacheDir
         retrieverOptions={'fileName': database, 'extraRetriever': extraRetriever, 'extraOptions': extraOptions}
     
@@ -934,6 +936,8 @@ if __name__ == '__main__':
         c=conn.cursor()
         createRedshiftsTable(c)
         for obj in catalog:
+            if obj.get('skipped', False) == True:
+                continue    # No galaxy catalog (e.g., a failed query) - try again if rerun
             try:
                 insertResult(c, obj)
             except:

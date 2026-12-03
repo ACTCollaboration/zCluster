@@ -94,6 +94,8 @@ def getRetriever(database, maxMagError = 0.2):
     retriever=None
     retrieverOptions=None
     passbandSet='SDSS+Ks'
+    if database is None:
+        return retriever, retrieverOptions, passbandSet
     if database == 'SDSSDR12':
         retriever=SDSSDR12Retriever
         retrieverOptions={'maxMagError': maxMagError}
