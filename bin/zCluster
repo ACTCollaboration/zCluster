@@ -94,15 +94,16 @@ def parseClusterCatalog(fileName):
     return catalog
 
 #-------------------------------------------------------------------------------------------------------------
-def addAltColumns(cursor):
-    """Adds the second best redshift solution columns (zAlt, deltaAlt, errDeltaAlt) to an existing redshifts
-    table, if it was made before these were added (so that interrupted runs can still be resumed).
+def addNewColumns(cursor):
+    """Adds columns added since zCluster v0.5 (the second best redshift solution - zAlt, deltaAlt,
+    errDeltaAlt - and NExcess, optSNR) to an existing redshifts table, if it was made before these were added
+    (so that interrupted runs can still be resumed).
     
     """
     
     cursor.execute("PRAGMA table_info(redshifts)")
     columns=[row[1] for row in cursor.fetchall()]
-    for col in ['zAlt', 'deltaAlt', 'errDeltaAlt']:
+    for col in ['zAlt', 'deltaAlt', 'errDeltaAlt', 'NExcess', 'optSNR']:
         if col not in columns:
             cursor.execute("ALTER TABLE redshifts ADD COLUMN %s real" % (col))
 
@@ -208,9 +209,9 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
     if len(matches) == 0:
         c.execute("""CREATE TABLE redshifts (name text, RADeg real, decDeg real, origRADeg real, origDecDeg real, 
                   offsetArcmin real, offsetMpc real, z real, delta real, errDelta real, CS real, A real,
-                  zAlt real, deltaAlt real, errDeltaAlt real)""")
+                  zAlt real, deltaAlt real, errDeltaAlt real, NExcess real, optSNR real)""")
     else:
-        addAltColumns(c)
+        addNewColumns(c)
     
     # The global database for checking if we've already measured a redshift - read only
     if os.path.exists(outDir+os.path.sep+"redshifts_global.db") == True:
@@ -271,6 +272,8 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
             obj['zAlt']=-99
             obj['deltaAlt']=0
             obj['errDeltaAlt']=0
+            obj['NExcess']=0
+            obj['optSNR']=0
             obj['CS']=-99
             obj['A']=-99
             if len(galaxyCatalog) == 0:
@@ -343,6 +346,8 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                         obj['z']=obj['z']+zDebias*(1+obj['z'])
                     obj['delta']=result['delta']
                     obj['errDelta']=result['errDelta']
+                    obj['NExcess']=result['NExcess']
+                    obj['optSNR']=result['optSNR']
                     # Second best solution (if there is one)
                     if result['zAlt'] is not None:
                         obj['zAlt']=result['zAlt']
@@ -350,8 +355,9 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
                             obj['zAlt']=obj['zAlt']+zDebias*(1+obj['zAlt'])
                         obj['deltaAlt']=result['deltaAlt']
                         obj['errDeltaAlt']=result['errDeltaAlt']
-                    print("... %s: z = %.2f; delta = %.1f; errDelta = %.1f; offsetArcmin = %.1f; offsetMpc = %.1f; CS = %.1f; A = %.1f ..." 
-                          % (obj['name'], obj['z'], obj['delta'], obj['errDelta'], obj['offsetArcmin'], obj['offsetMpc'], obj['CS'], obj['A']))
+                    print("... %s: z = %.2f; delta = %.1f; errDelta = %.1f; NExcess = %.1f; optSNR = %.1f; offsetArcmin = %.1f; offsetMpc = %.1f; CS = %.1f; A = %.1f ..." 
+                          % (obj['name'], obj['z'], obj['delta'], obj['errDelta'], obj['NExcess'], obj['optSNR'],
+                             obj['offsetArcmin'], obj['offsetMpc'], obj['CS'], obj['A']))
                     if obj['zAlt'] > 0:
                         print("... %s: zAlt = %.2f; deltaAlt = %.1f; errDeltaAlt = %.1f ..."
                               % (obj['name'], obj['zAlt'], obj['deltaAlt'], obj['errDeltaAlt']))
@@ -418,10 +424,11 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
 
             # Insert a row of data
             c.execute("INSERT INTO redshifts (name, RADeg, decDeg, origRADeg, origDecDeg, offsetArcmin, offsetMpc,\
-                       z, delta, errDelta, CS, A, zAlt, deltaAlt, errDeltaAlt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       z, delta, errDelta, CS, A, zAlt, deltaAlt, errDeltaAlt, NExcess, optSNR)\
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                       (obj['name'], obj['RADeg'], obj['decDeg'], obj['origRADeg'], obj['origDecDeg'], 
                        obj['offsetArcmin'], obj['offsetMpc'], obj['z'], obj['delta'], obj['errDelta'], obj['CS'], obj['A'],
-                       obj['zAlt'], obj['deltaAlt'], obj['errDeltaAlt']))
+                       obj['zAlt'], obj['deltaAlt'], obj['errDeltaAlt'], obj['NExcess'], obj['optSNR']))
             conn.commit() # May want to think about how often we do this...
             
         else:
@@ -433,7 +440,8 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
             if len(globalMatches) > 0:
                 thisCursor=cGlobal
             thisCursor.execute("""SELECT z, delta, errDelta, RADeg, decDeg, origRADeg, origDecDeg, offsetArcmin, 
-                                offsetMpc, CS, A, zAlt, deltaAlt, errDeltaAlt FROM redshifts WHERE name = ?""",
+                                offsetMpc, CS, A, zAlt, deltaAlt, errDeltaAlt, NExcess, optSNR FROM redshifts
+                                WHERE name = ?""",
                                (obj['name'],))
             match=thisCursor.fetchone()
             obj['z']=match[0]
@@ -451,6 +459,9 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
             obj['zAlt']=match[11] if match[11] is not None else -99
             obj['deltaAlt']=match[12] if match[12] is not None else 0
             obj['errDeltaAlt']=match[13] if match[13] is not None else 0
+            # NULL for rows written before NExcess and optSNR were added
+            obj['NExcess']=match[14] if match[14] is not None else 0
+            obj['optSNR']=match[15] if match[15] is not None else 0
  
     return catalog
 
@@ -807,15 +818,15 @@ if __name__ == '__main__':
     if len(matches) == 0:
         c.execute("""CREATE TABLE redshifts (name text, RADeg real, decDeg real, origRADeg real, origDecDeg real,
                   offsetArcmin real, offsetMpc real, z real, delta real, errDelta real, CS real, A real,
-                  zAlt real, deltaAlt real, errDeltaAlt real)""")
+                  zAlt real, deltaAlt real, errDeltaAlt real, NExcess real, optSNR real)""")
     for obj in catalog:
         try:
             c.execute("INSERT INTO redshifts (name, RADeg, decDeg, origRADeg, origDecDeg,\
-                       offsetArcmin, offsetMpc, z, delta, errDelta, CS, A, zAlt, deltaAlt, errDeltaAlt) VALUES \
-                      (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       offsetArcmin, offsetMpc, z, delta, errDelta, CS, A, zAlt, deltaAlt, errDeltaAlt, NExcess,\
+                       optSNR) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                       (obj['name'], obj['RADeg'], obj['decDeg'], obj['origRADeg'], obj['origDecDeg'], obj['offsetArcmin'],
                        obj['offsetMpc'], obj['z'], obj['delta'], obj['errDelta'], obj['CS'], obj['A'],
-                       obj['zAlt'], obj['deltaAlt'], obj['errDeltaAlt']))
+                       obj['zAlt'], obj['deltaAlt'], obj['errDeltaAlt'], obj['NExcess'], obj['optSNR']))
         except:
             raise Exception("Failed to insert %s (keys: %s)" % (obj['name'], obj.keys()))
     conn.commit()

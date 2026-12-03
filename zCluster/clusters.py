@@ -84,6 +84,55 @@ def _stackRows(rows):
     return np.array(rows)
 
 #------------------------------------------------------------------------------------------------------------
+def windowedExcess(zArray, nc, nb, A, window = 0.05):
+    """Measures the excess number of galaxies in a cluster region over the background, in a redshift slice
+    around each redshift in zArray, and its Poisson significance.
+
+    nc and nb are the sums of galaxy p(z) in the cluster region and the background region at each redshift
+    (as in the delta calculation in :func:`estimateClusterRedshift`), and A is the ratio of the cluster
+    region area to the background area at each redshift. At each redshift z, nc and nb are integrated over
+    the slice z +/- window*(1+z), giving Nc and Nb, the expected numbers of galaxies in that slice. Then:
+
+        NExcess = Nc - A*Nb
+        errNExcess = sqrt(A*Nb*(1+A))
+        optSNR = NExcess/errNExcess
+
+    errNExcess is the Poisson uncertainty on NExcess if there is no cluster: A*Nb from the count in the
+    cluster region, and A^2*Nb from the background estimate itself.
+
+    Args:
+        zArray (:obj:`np.ndarray`): Redshift grid (evenly spaced).
+        nc (:obj:`np.ndarray`): Sum of p(z) in the cluster region, at each redshift in zArray.
+        nb (:obj:`np.ndarray`): Sum of p(z) in the background region, at each redshift in zArray.
+        A (:obj:`np.ndarray`): Cluster region area / background area, at each redshift in zArray (NaN where
+            not valid).
+        window (:obj:`float`): Half width of the redshift slice, in units of (1+z).
+
+    Returns:
+        NExcess, errNExcess, optSNR (all arrays, NaN where A is NaN or there is no background).
+
+    """
+    dz=zArray[1]-zArray[0]
+    # Cumulative sums, so that each slice sum is a difference
+    cumNc=np.concatenate([[0], np.cumsum(nc)])
+    cumNb=np.concatenate([[0], np.cumsum(nb)])
+    halfWidth=window*(1+zArray)
+    # Indices of the first and last grid points with abs(z' - z) <= halfWidth (small tolerance for rounding)
+    low=np.searchsorted(zArray, zArray-halfWidth-1e-9, side = 'left')
+    high=np.searchsorted(zArray, zArray+halfWidth+1e-9, side = 'right')
+    Nc=(cumNc[high]-cumNc[low])*dz
+    Nb=(cumNb[high]-cumNb[low])*dz
+    with np.errstate(divide = 'ignore', invalid = 'ignore'):
+        NExcess=Nc-A*Nb
+        errNExcess=np.sqrt(A*Nb*(1+A))
+        optSNR=NExcess/errNExcess
+    bad=np.logical_not(np.isfinite(optSNR))
+    NExcess[bad]=np.nan
+    errNExcess[bad]=np.nan
+    optSNR[bad]=np.nan
+    return NExcess, errNExcess, optSNR
+
+#------------------------------------------------------------------------------------------------------------
 _DACache={}
 def _getDAArray(zArray):
     """Returns angular diameter distance at each redshift in zArray, caching the result (since we normally
@@ -488,7 +537,7 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
                             zMethod, maskMap = None, maskWCS = None, sanityCheckRadiusArcmin = 1.0, 
                             bckCatalog = [], bckAreaDeg2 = None, filterDeltaValues = True,
                             minBackgroundAreaMpc2 = 11.0, catalogArrays = None, bckCatalogArrays = None,
-                            minAltProminence = 0.1, weightsRadiusMpc = 1.0, curves = None):
+                            minAltProminence = 0.1, weightsRadiusMpc = 1.0, curves = None, SNRWindow = 0.05):
     """This does the actual work of estimating cluster photo-z from catalog.
     
     Assumes each object has keys 'pz' (p(z), probability distribution), 'pz_z' (corresponding redshifts at 
@@ -520,6 +569,14 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
     and delta > 3 sigma if filterDeltaValues is True). If there isn't one, 'zAlt', 'deltaAlt' and
     'errDeltaAlt' are None.
 
+    'NExcess' and 'optSNR' measure the galaxy excess at z in a way that, unlike delta, works as a detection
+    significance: see :func:`windowedExcess`. NExcess is the number of galaxies in the cluster region
+    (within maxRMpc) in the redshift slice z +/- SNRWindow*(1+z), above that predicted by the background, and
+    optSNR is NExcess divided by its Poisson uncertainty. Tested on random positions in Rubin DP2, optSNR
+    separates clusters from chance overdensities much better than delta or delta/errDelta. Note that
+    optSNR assumes Poisson noise and ignores galaxy clustering, so it overstates the significance somewhat:
+    set thresholds using random positions.
+
     If curves is a dictionary, it is filled (in place) with the quantities behind the redshift and delta
     measurements, as a function of redshift. This happens even if no redshift is returned (e.g., when no
     redshift has delta > 3 sigma), so it can be used to measure the distribution of delta at random
@@ -537,6 +594,7 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
         - 'A': clusterAreaMpc2/bckAreaMpc2 (delta = nc/(A*nb) - 1)
         - 'delta', 'errDelta': density contrast and its bootstrap error
         - 'validDelta': True where delta could be measured
+        - 'NExcess', 'errNExcess', 'optSNR': see :func:`windowedExcess` (NaN where 'validDelta' is False)
             
     """
 
@@ -635,9 +693,13 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
         bs_delta=(bs_nc/(A*bs_nb))-1
         errDelta=np.std(bs_delta, axis = 0)
         errDelta=np.round(errDelta, 2)
+        NExcess, errNExcess, optSNR=windowedExcess(zArray, clusterNzDictForSNR['NzWeightedSum'],
+                                                   bckNzDict['NzWeightedSum'], np.where(validMask, bckAreaNorm, np.nan),
+                                                   window = SNRWindow)
         if curves is not None:
             curves['delta'][validMask]=delta
             curves['errDelta'][validMask]=errDelta
+            curves.update({'NExcess': NExcess, 'errNExcess': errNExcess, 'optSNR': optSNR})
         
         # This uses the old delta method (effectively)
         zDelta=zArray[validMask]
@@ -696,7 +758,9 @@ def estimateClusterRedshift(RADeg, decDeg, catalog, zPriorMin, zPriorMax, weight
         print("... background area too small - skipping ...")
         return None
     
+    zIndex=np.argmin(np.abs(zArray-z))
     return {'z': z, 'pz': pzWeightedMean, 'zOdds': zOdds, 'pz_z': zArray, 'delta': delta_at_z, 'errDelta': errDelta_at_z,
+            'NExcess': NExcess[zIndex], 'optSNR': optSNR[zIndex],
             'zAlt': zAlt, 'deltaAlt': delta_at_zAlt, 'errDeltaAlt': errDelta_at_zAlt,
             'areaMask': areaMask, 'wcs': wcs}
 
