@@ -339,12 +339,19 @@ def runOnCatalog(catalog, retriever, retrieverOptions, photoRedshiftEngine, outD
             obj['origDecDeg']=obj['decDeg']
             obj['offsetArcmin']=0
             obj.update(NO_RESULT_VALUES)
-            # Retrievers return None if the query failed (they log a warning), or there are no galaxies. Skipped
-            # objects aren't recorded in the .db files (see runCatalog), so they will be tried again if zCluster
-            # is rerun (cheaply, if an empty catalog was cached)
-            if galaxyCatalog is None or len(galaxyCatalog) == 0:
-                logger.info("no galaxy catalog retrieved (no galaxies, or the query failed) - skipping")
+            # Retrievers return None if the query failed (they log why) - these objects aren't recorded in the
+            # .db files (see runCatalog), so they will be tried again if zCluster is rerun
+            if galaxyCatalog is None:
+                logger.warning("WARNING: failed to retrieve a galaxy catalog - skipping (will be tried again if"
+                               " zCluster is rerun)")
                 obj['skipped']=True
+                continue
+            # An empty catalog means there are no galaxies here (e.g., outside the survey footprint) - this is
+            # recorded as no result, so it won't be tried again
+            if len(galaxyCatalog) == 0:
+                logger.info("no galaxies at this position (e.g., outside the survey footprint) - no result")
+                insertResult(c, obj)
+                conn.commit()
                 continue
             if galaxyCatalog is not None:
                 
@@ -937,14 +944,18 @@ if __name__ == '__main__':
         createRedshiftsTable(c)
         for obj in catalog:
             if obj.get('skipped', False) == True:
-                continue    # No galaxy catalog (e.g., a failed query) - try again if rerun
+                continue    # The galaxy catalog query failed - try again if rerun
             try:
                 insertResult(c, obj)
             except:
                 raise Exception("Failed to insert %s (keys: %s)" % (obj['name'], obj.keys()))
         conn.commit()
         conn.close()
-        
+        numFailed=sum(1 for obj in catalog if obj.get('skipped', False) == True)
+        if numFailed > 0:
+            logger.warning("WARNING: galaxy catalog queries failed for %d objects - rerun zCluster to try them"
+                           " again" % (numFailed))
+
         catalogs.writeRedshiftsCatalog(catalog, outFileName, writeDelta = args.writeDelta)
 
         return catalog
@@ -966,8 +977,17 @@ if __name__ == '__main__':
             logger.info("Random positions test: running on %d random positions" % (len(randomsCatalog)))
         randomsCatalog=runCatalog(randomsCatalog, randomsDir, randomsDir+os.path.sep+"zCluster_randomPositions.fits")
         if rank == 0 and args.fetchAndCacheOnly == False:
+            # Leave out objects where the galaxy catalog query failed (they will be tried again if rerun)
+            numFailed={}
+            for label, cat in [('catalog', catalog), ('random positions', randomsCatalog)]:
+                numFailed[label]=sum(1 for obj in cat if obj.get('skipped', False) == True)
+                if numFailed[label] > 0:
+                    logger.warning("WARNING: galaxy catalog queries failed for %d objects in the %s - these are left"
+                                   " out of the random positions test (rerun zCluster to try them again)"
+                                   % (numFailed[label], label))
+            randomsCatalog=[obj for obj in randomsCatalog if obj.get('skipped', False) == False]
             tab, summary=randoms.analyseRandomPositions(randomsCatalog, len(randomsCatalog), catalogResults = catalog,
-                                                        numCatalog = numCatalog)
+                                                        numCatalog = numCatalog-numFailed['catalog'])
             tab.meta['CATALOG']=os.path.basename(catalogFileName)
             tab.meta['DATABASE']=database
             tab.write(randomsDir+os.path.sep+"optSNRThresholds.fits", overwrite = True)

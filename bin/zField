@@ -163,6 +163,9 @@ if __name__ == '__main__':
     galaxyCatalog=retriever(RADeg, decDeg, halfBoxSizeDeg = maxRDeg, optionsDict = retrieverOptions)
 
     if galaxyCatalog is None:
+        print("Failed to retrieve a galaxy catalog at the given position.")
+        sys.exit(1)
+    if len(galaxyCatalog) == 0:
         print("No galaxies found at the given position.")
         sys.exit()
     

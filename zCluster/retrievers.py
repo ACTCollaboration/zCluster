@@ -2,6 +2,12 @@
 
 This module contains routines for retrieving galaxy catalogs from various photometric surveys.
 
+Each retriever returns a catalog (a list of dictionaries, one per galaxy). An empty list means that the query
+worked, but there are no galaxies at that position (e.g., it is outside the survey footprint) - zCluster
+records these objects as having no result, and does not try them again. None means that the catalog could not
+be retrieved (e.g., an online database query failed) - zCluster skips these objects without recording them, so
+they are tried again if zCluster is rerun.
+
 """
 
 import os
@@ -445,8 +451,8 @@ def DESRetriever(RADeg, decDeg, DR = 'DR1', halfBoxSizeDeg = 36.0/60.0, optionsD
         raise Exception("No DES database connection")
 
     if decDeg > 5:
-        logger.info("outside DES area - skipping")
-        return None
+        logger.info("outside DES area - no galaxies")
+        return []
 
     outFileName=cacheDir+os.path.sep+"DES%s_%.4f_%.4f_%.4f.csv" % (DR, RADeg, decDeg, halfBoxSizeDeg)
 
@@ -542,8 +548,8 @@ def KiDSDR4Retriever(RADeg, decDeg, halfBoxSizeDeg = 18.0/60.0, optionsDict = {}
     if RADeg < 60 and decDeg > -37 and decDeg < -25:
         inKIDSRegion=True
     if inKIDSRegion == False:
-        logger.info("outside KIDS area - skipping")
-        return None
+        logger.info("outside KIDS area - no galaxies")
+        return []
 
     outFileName=cacheDir+os.path.sep+"KiDSDR4_%.4f_%.4f_%.4f.fits" % (RADeg, decDeg, halfBoxSizeDeg)
     if os.path.exists(outFileName) == False or 'refetch' in list(optionsDict.keys()) and optionsDict['refetch'] == True:
@@ -565,8 +571,11 @@ def KiDSDR4Retriever(RADeg, decDeg, halfBoxSizeDeg = 18.0/60.0, optionsDict = {}
     logger.info("reading catalog %s" % (outFileName))
     try:
         tab=atpy.Table().read(outFileName)
-    except ValueError:
-        logger.info("no objects in catalog - skipping")
+    except Exception as e:
+        # Probably an error message rather than a table - remove so that the query is tried again next time
+        logger.warning("WARNING: failed to read %s (removed so that it is fetched again next time): %s: %s"
+                       % (outFileName, type(e).__name__, e))
+        os.remove(outFileName)
         return None
 
     magKey="MAG_GAAP_$BAND"
@@ -650,10 +659,17 @@ def ATLASDR4Retriever(RADeg, decDeg, halfBoxSizeDeg = 18.0/60.0, optionsDict = {
 
     # Load/parse table
     logger.info("reading catalog %s" % (outFileName))
-    tab=atpy.Table().read(outFileName)
-    if len(tab) == 0:
-        logger.info("no objects in catalog - skipping")
+    try:
+        tab=atpy.Table().read(outFileName)
+    except Exception as e:
+        # Probably an error message rather than a table - remove so that the query is tried again next time
+        logger.warning("WARNING: failed to read %s (removed so that it is fetched again next time): %s: %s"
+                       % (outFileName, type(e).__name__, e))
+        os.remove(outFileName)
         return None
+    if len(tab) == 0:
+        logger.info("no objects in catalog")
+        return []
     # ESO TAP used to return upper case column names, but now returns them as given in the query
     for col in tab.colnames:
         if col != col.upper():
@@ -753,8 +769,8 @@ def PS1Retriever(RADeg, decDeg, halfBoxSizeDeg = 18.0/60.0, optionsDict = {}):
     logger.info("getting PS1 photometry (file: %s)" % (outFileName))
 
     if decDeg < -30:
-        logger.info("outside PS1 area - skipping")
-        return None
+        logger.info("outside PS1 area - no galaxies")
+        return []
 
     if os.path.exists(outFileName) == False or 'refetch' in list(optionsDict.keys()) and optionsDict['refetch'] == True:
         logger.info("fetching from the internet")
@@ -781,7 +797,7 @@ def PS1Retriever(RADeg, decDeg, halfBoxSizeDeg = 18.0/60.0, optionsDict = {}):
 
     # Parse table into catalog
     if len(tab) == 0:
-        catalog=None
+        catalog=[]
     else:
         # Star-galaxy cut (see: https://outerspace.stsci.edu/display/PANSTARRS/How+to+separate+stars+and+galaxies)
         #tab=tab[(tab['iPSFMag']-tab['iKronMag']) > 0.05]
@@ -906,8 +922,9 @@ def SDSSRetriever(RADeg, decDeg, halfBoxSizeDeg = 18.0/60.0, DR = 12, optionsDic
         try:
             response=urllib.request.urlopen(url+'%s' % (params), timeout = 60)
         except Exception as e:
-            raise Exception("SDSS query failed (%s) - the service may be down, or the query URL (%s) may have changed"
-                            % (e, url.split('?')[0]))
+            logger.warning("WARNING: SDSS query failed to get %s (the service may be down, or the query URL (%s)"
+                           " may have changed): %s: %s" % (outFileName, url.split('?')[0], type(e).__name__, e))
+            return None
 
         # Some faffing about here because of python2 -> python3
         lines=response.read()
@@ -927,7 +944,12 @@ def SDSSRetriever(RADeg, decDeg, halfBoxSizeDeg = 18.0/60.0, DR = 12, optionsDic
         inFile.close()
 
     # Parse .csv into catalog
-    if lines[0].find("No objects have been found") != -1 or len(lines) > 1 and lines[1][:5] == "ERROR":
+    if lines[0].find("No objects have been found") != -1:
+        catalog=[]
+    elif len(lines) > 1 and lines[1][:5] == "ERROR":
+        logger.warning("WARNING: SDSS query failed to get %s (removed so that it is fetched again next time): %s"
+                       % (outFileName, lines[1].strip()))
+        os.remove(outFileName)
         catalog=None
     else:
         catalog=[]
@@ -1033,6 +1055,7 @@ def DECaLSRetriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR = None, option
     matchTab=bricksTab[np.where(mask)]
     count=0
     tractorTabs=[]
+    fetchFailed=False
     # try:
     #     matchTab=atpy.join(matchTab, DRTab, keys = 'BRICKNAME')
     # except:
@@ -1049,17 +1072,34 @@ def DECaLSRetriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR = None, option
             logger.info("retrieving tractor catalog from web: %s" % (url))
             try:
                 urllib.request.urlretrieve(url, filename = fileName)
-            except:
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    # The bricks table covers the whole sky - not every brick has a tractor catalog
+                    logger.info("no tractor catalog for brick %s (not in the survey)" % (mrow['BRICKNAME']))
+                else:
+                    fetchFailed=True
+                    logger.warning("WARNING: failed to fetch from %s: %s" % (url, e))
+                continue
+            except Exception as e:
+                fetchFailed=True
                 with open("wget_failed.sh", "a") as outFile:
                     outFile.write("wget -nc %s\n" % (url))
-                logger.warning("WARNING: failed to fetch from %s" % (url))
+                logger.warning("WARNING: failed to fetch from %s: %s: %s" % (url, type(e).__name__, e))
+                if os.path.exists(fileName) == True:
+                    os.remove(fileName)
+                continue
         try:
             logger.info("reading from cache: %s" % (fileName))
             tractorTab=atpy.Table.read(fileName)
             tractorTabs.append(tractorTab)
-        except:
-            logger.info("possibly a 404 error for %s - check if cached file is corrupted" % (fileName))
+        except Exception as e:
+            fetchFailed=True
+            logger.warning("WARNING: failed to read %s (removed so that it is fetched again next time): %s: %s"
+                           % (fileName, type(e).__name__, e))
+            os.remove(fileName)
     if 'downloadOnly' in optionsDict.keys() and optionsDict['downloadOnly'] == True:
+        return None
+    if fetchFailed == True:
         return None
 
     # Stitch catalogs together
@@ -1138,7 +1178,7 @@ def DECaLSRetriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR = None, option
             catalog=catalogFromColumns(columns)
 
     else:
-        catalog=None
+        catalog=[]
 
     return catalog
 
@@ -1265,7 +1305,8 @@ def DL_DECaLSDR10Retriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR = None,
     # This should fix - we'll also throw out PSF-shaped sources too
     tab=result
     if len(tab) == 0:
-        return None
+        logger.info("no objects in catalog")
+        return []
     tab=tab[tab['maskbits'] != 2**1]
     tab=tab[tab['maskbits'] < 2**11]
     tab=tab[np.where(tab['type'] != 'PSF')]
@@ -1315,7 +1356,8 @@ def DL_DECaLSDR11Retriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR = None,
     # This should fix - we'll also throw out PSF-shaped sources too
     tab=result
     if len(tab) == 0:
-        return None
+        logger.info("no objects in catalog")
+        return []
     tab=tab[tab['maskbits'] != 2**1]
     tab=tab[tab['maskbits'] < 2**11]
     tab=tab[np.where(tab['type'] != 'PSF')]
@@ -1366,7 +1408,8 @@ def DL_DECaLSDR10RetrieverPhotoZ(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR =
             logger.info("matching with ls_dr10.photo_z table")
             resultPhotoZ=qc.query(sql=queryZMatch, fmt = 'table', token=token)
             resultPhotoZ.write(outFileName, overwrite = True)
-        except:
+        except Exception as e:
+            logger.warning("WARNING: datalab query failed to get %s: %s: %s" % (outFileName, type(e).__name__, e))
             resultPhotoZ=None
 
     else:
@@ -1383,7 +1426,8 @@ def DL_DECaLSDR10RetrieverPhotoZ(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR =
     # This should fix - we'll also throw out PSF-shaped sources too
     tab=resultPhotoZ
     if len(tab) == 0:
-        return None
+        logger.info("no objects in catalog")
+        return []
     tab=tab[tab['maskbits'] != 2**1]
     tab=tab[tab['maskbits'] < 2**11]
     tab=tab[np.where(tab['type'] != 'PSF')]
@@ -1411,7 +1455,11 @@ def RubinDP0Retriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, optionsDict = {
     query=query+" WHERE CONTAINS(POINT('ICRS', coord_ra, coord_dec), CIRCLE('ICRS', "+strCenterCoords+", "+strRadius+")) = 1 "
     query=query+" AND r_cModelFlux/r_cModelFluxErr > 5"
     query=query+" AND detect_isPrimary = 1 and r_extendedness = 1"
-    tab=tap.run_sync(query).to_table()
+    try:
+        tab=tap.run_sync(query).to_table()
+    except Exception as e:
+        logger.warning("WARNING: TAP query failed: %s: %s" % (type(e).__name__, e))
+        return None
 
     catalog=[]
     for row in tab:
@@ -1511,7 +1559,11 @@ def RubinDP1Retriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, optionsDict = {
         query=query+" WHERE CONTAINS(POINT('ICRS', coord_ra, coord_dec), CIRCLE('ICRS', "+strCenterCoords+", "+strRadius+")) = 1 "
         query=query+" AND r_cModelFlux/r_cModelFluxErr > 5"
         query=query+" AND refExtendedness = 1"
-        tab=tap.run_sync(query).to_table()
+        try:
+            tab=tap.run_sync(query).to_table()
+        except Exception as e:
+            logger.warning("WARNING: TAP query failed to get %s: %s: %s" % (outFileName, type(e).__name__, e))
+            return None
         tab.write(outFileName, overwrite = True)
     else:
         logger.info("reading from cache: %s" % (outFileName))
@@ -1581,7 +1633,11 @@ def RubinDP2Retriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, optionsDict = {
         query=query+" WHERE CONTAINS(POINT('ICRS', coord_ra, coord_dec), CIRCLE('ICRS', "+strCenterCoords+", "+strRadius+")) = 1 "
         query=query+" AND r_cModelFlux/r_cModelFluxErr > 5"
         query=query+" AND refExtendedness = 1"
-        tab=runTAPQueryAsync(tap, query)
+        try:
+            tab=runTAPQueryAsync(tap, query)
+        except Exception as e:
+            logger.warning("WARNING: TAP query failed to get %s: %s: %s" % (outFileName, type(e).__name__, e))
+            return None
         tab.write(outFileName, overwrite = True)
     else:
         logger.info("reading from cache: %s" % (outFileName))
@@ -1602,9 +1658,13 @@ def DELVEDR2Retriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, DR = None, opti
 
     from dl import queryClient as qc
     RAMin, RAMax, decMin, decMax=astCoords.calcRADecSearchBox(RADeg, decDeg, halfBoxSizeDeg)
-    result=qc.query(sql='select ra, dec, mag_auto_g, mag_auto_r, mag_auto_i, mag_auto_z, magerr_auto_g, magerr_auto_r,\
+    try:
+        result=qc.query(sql='select ra, dec, mag_auto_g, mag_auto_r, mag_auto_i, mag_auto_z, magerr_auto_g, magerr_auto_r,\
                     magerr_auto_i, magerr_auto_z, extinction_g, extinction_r, extinction_i, extinction_z from delve_dr2.objects where\
                     extended_class_r > 1 and RA BETWEEN %.6f AND %.6f AND DEC BETWEEN %.6f and %.6f' % (RAMin, RAMax, decMin, decMax))
+    except Exception as e:
+        logger.warning("WARNING: datalab query failed: %s: %s" % (type(e).__name__, e))
+        return None
 
     catalog=[]
     count=0
@@ -1759,9 +1819,12 @@ def addExtraPhoto(RADeg, decDeg, catalog, halfBoxSizeDeg = 9.0/60.0, optionsDict
     if 'extraRetriever' in list(optionsDict.keys()) and optionsDict['extraRetriever'] is not None:
         extraRetriever=optionsDict["extraRetriever"]
         extraCat=extraRetriever(RADeg, decDeg, halfBoxSizeDeg = halfBoxSizeDeg, optionsDict = optionsDict['extraOptions'])
-        if extraCat == None or extraCat == []:
-            logger.info("No objects found")
+        if extraCat is None:
+            logger.warning("WARNING: failed to retrieve the extra catalog")
             return None
+        if len(extraCat) == 0:
+            logger.info("no objects found in the extra catalog")
+            return []
 
         RAs_extra=[]
         decs_extra=[]
@@ -1790,9 +1853,6 @@ def addExtraPhoto(RADeg, decDeg, catalog, halfBoxSizeDeg = 9.0/60.0, optionsDict
                 extraMatched[count]=1
             count=count+1
 
-    if catalog == []:
-        catalog=None
-
     return catalog
 
 #-------------------------------------------------------------------------------------------------------------
@@ -1818,7 +1878,7 @@ def FITSRetriever(RADeg, decDeg, halfBoxSizeDeg = 36.0/60.0, optionsDict = {}):
     rDeg=astCoords.calcAngSepDeg(RADeg, decDeg, tab['RADeg'].data, tab['decDeg'].data)
     if rDeg.min() > halfBoxSizeDeg:
         logger.info("no galaxies found in FITS catalog near RA, dec = (%.6f, %.6f)" % (RADeg, decDeg))
-        return None
+        return []
     tab=tab[np.where(rDeg < halfBoxSizeDeg)]
 
     catalog=parseFITSPhotoTable(tab, optionsDict = optionsDict)
